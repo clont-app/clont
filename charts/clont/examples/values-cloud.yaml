@@ -32,6 +32,7 @@ config:
         report_name: clont-cur
         prefix: reports
         region: us-east-1
+    # separate account only. same account as prod -> drop it, or every event comes twice
     staging:
       role_arn: arn:aws:iam::222222222222:role/clont-readonly
       regions: [us-east-1]

@@ -34,6 +34,9 @@ aws:
     #   role_name: clont-readonly
     #   include: []                # account ids; empty = every active member
     #   exclude: [444444444444]    # account ids to leave alone
+  # One alias per AWS account, not per environment. If staging lives in the
+  # same account as prod, delete this entry — otherwise every event and spend
+  # line is reported twice, once per alias.
   staging:
     role_arn: arn:aws:iam::222222222222:role/clont-readonly
     regions: [us-east-1]
