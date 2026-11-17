@@ -41,6 +41,12 @@ one env var clont reads is `CLONT_CONFIG`, and it just points at the file.
 shows up in notifications and event keys, so two accounts never collide. add
 another account by adding another key.
 
+one alias = one aws account, not one environment. if prod, staging and dev all
+live in the same account, keep a single entry and drop the rest: two aliases on
+the same `role_arn` (or the same cur) read the same data twice, so every event,
+spend line and notification comes out twice, once per alias. split environments
+inside one account with tags (`finops.nonprod_tags`), not with aliases.
+
 - `role_arn` (str, **required**) — the read-only role clont assumes (via irsa on eks).
 - `regions` (list of str, default `[]`) — regions to query.
 - `external_id` (str, default `null`) — sts external id, if you use one.
