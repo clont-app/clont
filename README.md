@@ -154,6 +154,8 @@ how each one works: [docs/findings.md](docs/findings.md).
 ## platform
 
 - **many accounts** — as many as you like, keyed by an alias you choose. one
+  alias per aws account, not per environment: if all environments live in one
+  account, keep one alias, or every event comes twice. one
   account failing gets skipped, not fatal. on an org, point clont at the payer
   and set `members.role_name`: it lists the linked accounts itself and splits the
   payer's spend per account, so each one gets its own digest, spike and budget.
