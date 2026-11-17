@@ -23,7 +23,7 @@ minutes, most of it waiting for aws.
 | role | the identity clont assumes in each account to look around. read-only. |
 | trust policy | the part of the role that says *who* may assume it. forget it and clont sees 0 accounts. |
 | irsa | on eks, a way to give a pod an iam role so you don't handle access keys. |
-| alias | the short name you give an account in the config (`prod`, `dev`). it shows up in every message. |
+| alias | the short name you give an account in the config (`prod`, `dev`). it shows up in every message. one alias per account, not per environment. |
 
 ## the order, in short
 
@@ -235,6 +235,10 @@ channels:
 ```
 
 a second account is another key under `aws:` with its own alias and role arn.
+one alias = one aws account. if prod, staging and dev share one account, keep
+one alias for it — a second alias on the same account reads the same data again
+and every message comes out twice. split environments by tags
+(`finops.nonprod_tags`), see [configuration.md](configuration.md).
 every key there is is listed in
 [../clont.example.yaml](../clont.example.yaml).
 
