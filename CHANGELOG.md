@@ -1,5 +1,21 @@
 # changelog
 
+## 0.5.1
+
+### upgrading
+
+- optional: `ec2:DescribeInstanceCreditSpecifications`. with it clont skips the
+  credit balance on unlimited instances, without it they are still read
+
+### fixes
+
+- `gp2-gp3` on small disks: gp2's 128 MiBps now counts as parity with gp3's free
+  125, so disks under ~6 GiB get the advice again and the rest save the full
+  storage delta. the 250 MiBps tier is still billed
+- no more `CPUCreditBalance` alarm on unlimited burstables (ec2 t3/t4g in unlimited
+  mode, every rds db.t3/db.t4g). a zero balance there never throttles, and a fresh
+  instance starts at zero, so each new one alarmed
+
 ## 0.5.0
 
 ### upgrading
