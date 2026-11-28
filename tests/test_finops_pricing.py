@@ -26,12 +26,23 @@ def test_ebs_monthly_unknown_type_falls_back_to_default():
 
 
 def test_ebs_gp2_to_gp3_saving_is_rate_delta_on_a_small_volume():
-    # under 1000 GiB gp2's baseline iops fit in gp3's free 3000, so only the
-    # 3 MiBps gp2 gives above gp3's free 125 comes off the storage delta
+    # under 1000 GiB gp2's baseline iops fit in gp3's free 3000, and its 128 MiBps
+    # counts as parity with gp3's free 125, so the saving is the storage delta
     size = 200
-    expected = (Decimal("0.10") - Decimal("0.08")) * size - Decimal("0.04") * 3
+    expected = (Decimal("0.10") - Decimal("0.08")) * size
     assert pricing.ebs_gp2_to_gp3_monthly(size) == expected
     assert pricing.ebs_gp2_to_gp3_monthly(0) == Decimal(0)
+
+
+def test_gp2_to_gp3_saving_survives_a_tiny_disk():
+    # the aws functest 1 GiB gp2 came back with no saving and no advice
+    assert pricing.ebs_gp2_to_gp3_monthly(1, pricing.BASE_REGION) == Decimal("0.02")
+
+
+def test_gp2_to_gp3_still_bills_the_fast_throughput_tier():
+    size = 500  # 250 MiBps on gp2, gp3 has to buy 125 more
+    storage_delta = (Decimal("0.10") - Decimal("0.08")) * size
+    assert pricing.ebs_gp2_to_gp3_monthly(size, pricing.BASE_REGION) == storage_delta - Decimal("0.04") * 125
 
 
 def test_ebs_iops_and_throughput_are_billed_above_the_free_tier():

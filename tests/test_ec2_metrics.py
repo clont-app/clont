@@ -43,6 +43,7 @@ def test_collect_maps_metric_points():
     ec2, cw = _client("ec2"), _client("cloudwatch")
     ec2_s, cw_s = Stubber(ec2), Stubber(cw)
     ec2_s.add_response("describe_instance_status", {"InstanceStatuses": [{"InstanceId": "i-123"}]})
+    ec2_s.add_response("describe_instance_credit_specifications", {"InstanceCreditSpecifications": []})
     # queries are emitted as q0=CPU, q1=NetworkIn, q2=NetworkOut for the one instance.
     cw_s.add_response(
         "get_metric_data",
@@ -91,3 +92,56 @@ def test_collect_no_instances_skips_cloudwatch():
     assert points == []
     ec2_s.deactivate()
     cw_s.deactivate()
+
+
+class _RecordingCW:
+    def __init__(self) -> None:
+        self.queries: list[dict] = []
+
+    def get_metric_data(self, **kw):
+        self.queries = kw["MetricDataQueries"]
+        return {"MetricDataResults": []}
+
+
+def _asked(cw: _RecordingCW) -> set[tuple[str, str]]:
+    return {
+        (q["MetricStat"]["Metric"]["Dimensions"][0]["Value"], q["MetricStat"]["Metric"]["MetricName"])
+        for q in cw.queries
+    }
+
+
+def test_unlimited_burstable_skips_cpu_credit_balance():
+    # aws functest: fresh t4g in unlimited mode sat at 0 credits and alarmed
+    ec2, cw = _client("ec2"), _RecordingCW()
+    ec2_s = Stubber(ec2)
+    ec2_s.add_response(
+        "describe_instance_status",
+        {"InstanceStatuses": [{"InstanceId": "i-unl"}, {"InstanceId": "i-std"}]},
+    )
+    ec2_s.add_response(
+        "describe_instance_credit_specifications",
+        {"InstanceCreditSpecifications": [
+            {"InstanceId": "i-unl", "CpuCredits": "unlimited"},
+            {"InstanceId": "i-std", "CpuCredits": "standard"},
+        ]},
+    )
+    ec2_s.activate()
+
+    EC2MetricCollector(_FakeProvider(ec2, cw)).collect(PERIOD)
+
+    asked = _asked(cw)
+    assert ("i-unl", "CPUCreditBalance") not in asked
+    assert ("i-unl", "CPUUtilization") in asked
+    assert ("i-std", "CPUCreditBalance") in asked
+
+
+def test_credit_specs_denied_keeps_collecting_credit_balance():
+    ec2, cw = _client("ec2"), _RecordingCW()
+    ec2_s = Stubber(ec2)
+    ec2_s.add_response("describe_instance_status", {"InstanceStatuses": [{"InstanceId": "i-1"}]})
+    ec2_s.add_client_error("describe_instance_credit_specifications", "UnauthorizedOperation")
+    ec2_s.activate()
+
+    EC2MetricCollector(_FakeProvider(ec2, cw)).collect(PERIOD)
+
+    assert ("i-1", "CPUCreditBalance") in _asked(cw)

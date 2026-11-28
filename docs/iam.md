@@ -36,6 +36,7 @@ no resource-level scoping, so `Resource` is `*`.
         "ec2:DescribeReservedInstances",
         "savingsplans:DescribeSavingsPlans",
         "ec2:DescribeInstanceStatus",
+        "ec2:DescribeInstanceCreditSpecifications",
         "rds:DescribeDBInstances",
         "elasticache:DescribeCacheClusters",
         "eks:ListClusters",
@@ -210,7 +211,8 @@ two things worth remembering:
 - **ec2 health** (reachability) — `ec2:DescribeInstanceStatus`
 - **ec2 metrics** (cpu / network) — `cloudwatch:GetMetricData`, **billed and off
   by default** (`monitoring.metrics.enabled`); instances are found via
-  `ec2:DescribeInstanceStatus`
+  `ec2:DescribeInstanceStatus`, `ec2:DescribeInstanceCreditSpecifications` skips the
+  credit balance on unlimited instances (optional, without it they are still read)
 - **rds health** — `rds:DescribeDBInstances`
 - **elasticache health** — `elasticache:DescribeCacheClusters`
 - **eks health** — `eks:ListClusters`, `eks:DescribeCluster`

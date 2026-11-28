@@ -455,6 +455,10 @@ def ebs_gp2_to_gp3_quote(
     gp2 = _rate(region, ("ebs_gb_month", "gp2"), _EBS_GB_MONTH["gp2"])
     gp3 = _rate(region, ("ebs_gb_month", "gp3"), _EBS_GB_MONTH["gp3"])
     baseline_iops, baseline_mbps = gp2_performance(size_gb)
+    if baseline_mbps <= _GP2_THROUGHPUT_MBPS:
+        # 128 is a ceiling small gp2 rarely holds, 125 is parity. billing the 3 MiBps
+        # gap zeroed the saving on every disk under ~6 GiB
+        baseline_mbps = int(GP3_FREE_THROUGHPUT_MBPS)
     extra = _provisioned_quote(
         "gp3",
         region,

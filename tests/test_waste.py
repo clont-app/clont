@@ -61,8 +61,8 @@ def test_waste_detects_each_kind_and_prices_them():
     assert by_id["vol-free"].estimated_savings.amount == Decimal("8.00")   # 100 GiB * $0.08
     assert by_id["vol-free"].kind == "unattached-ebs"
     assert "Unattached" in by_id["vol-free"].summary
-    # 50 GiB * $0.02, less the 3 MiBps gp3 must buy to match gp2's 128
-    assert by_id["vol-gp2"].estimated_savings.amount == Decimal("0.88")
+    # 50 GiB * $0.02, gp2's 128 MiBps counts as parity with gp3's free 125
+    assert by_id["vol-gp2"].estimated_savings.amount == Decimal("1.00")
     assert by_id["vol-gp2"].kind == "gp2-gp3"
     assert "gp3" in by_id["vol-gp2"].summary
 

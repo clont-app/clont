@@ -89,6 +89,27 @@ def test_rds_uses_minimum_and_skips_autoscaling_free_storage():
     assert credit == {"db-normal", "db-auto"}          # credit signal still collected for both
 
 
+def test_rds_unlimited_classes_skip_cpu_credit_balance():
+    # rds t3/t4g are unlimited only, a zero balance there never throttles
+    rds = _Lister(
+        "describe_db_instances",
+        {
+            "DBInstances": [
+                {"DBInstanceIdentifier": "db-t4g", "DBInstanceStatus": "available",
+                 "DBInstanceClass": "db.t4g.micro", "AllocatedStorage": 20},
+                {"DBInstanceIdentifier": "db-t2", "DBInstanceStatus": "available",
+                 "DBInstanceClass": "db.t2.micro", "AllocatedStorage": 20},
+            ]
+        },
+    )
+    points = RDSHealthCollector(_Provider({"rds": rds, "cloudwatch": _CW()})).collect(PERIOD)
+
+    credit = {p.resource.resource_id for p in points if p.name == "CPUCreditBalance"}
+    free = {p.resource.resource_id for p in points if p.name == "FreeStoragePercent"}
+    assert credit == {"db-t2"}
+    assert free == {"db-t4g", "db-t2"}
+
+
 def test_redshift_uses_maximum():
     rs = _Lister("describe_clusters", {"Clusters": [{"ClusterIdentifier": "rs-1"}]})
     cw = _CW()

@@ -37,6 +37,7 @@ class _RDSInstance(BaseModel):
 
     instance_id: str = Field(validation_alias="DBInstanceIdentifier")
     status: str = Field(validation_alias="DBInstanceStatus")
+    instance_class: str = Field(default="", validation_alias="DBInstanceClass")
     allocated_storage: int = Field(default=0, validation_alias="AllocatedStorage")  # GiB
     # Present only when storage autoscaling is enabled; 0 = off.
     max_allocated_storage: int = Field(default=0, validation_alias="MaxAllocatedStorage")  # GiB

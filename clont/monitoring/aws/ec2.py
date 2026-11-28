@@ -9,6 +9,7 @@ denies access or is disabled is skipped, not fatal
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, time, timedelta
 
 from clont.core.models import Cloud, CloudResource, Period
@@ -26,6 +27,8 @@ from clont.providers.base import Provider
 # CloudWatch EC2 metrics to collect, with their unit. Averaged hourly.
 # CPUCreditBalance is only published by burstable (T-family) instances; others
 # return no datapoints and are skipped naturally, so it's safe to always request.
+# unlimited instances are skipped: a zero balance there never throttles, and a
+# fresh t3/t4g starts at zero, so every new one would alarm
 _METRICS = (
     ("CPUUtilization", "Percent"),
     ("NetworkIn", "Bytes"),
@@ -33,6 +36,8 @@ _METRICS = (
     ("CPUCreditBalance", "Count"),
 )
 _PERIOD_SECONDS = 3600
+
+log = logging.getLogger(__name__)
 
 # AWS status-check value
 _HEALTH = {
@@ -92,10 +97,14 @@ class EC2MetricCollector:
 
         # Build one MetricStat query per (instance, metric); map each query id
         # back to what it measures so results can be attributed.
+        unlimited = self._unlimited_ids(ec2)
         queries: list[dict] = []
         id_map: dict[str, tuple[str, str, str]] = {}
         for n, (iid, (name, unit)) in enumerate(
-            (iid, m) for iid in instance_ids for m in _METRICS
+            (iid, m)
+            for iid in instance_ids
+            for m in _METRICS
+            if not (m[0] == "CPUCreditBalance" and iid in unlimited)
         ):
             qid = f"q{n}"
             id_map[qid] = (iid, name, unit)
@@ -124,6 +133,18 @@ class EC2MetricCollector:
                 for ts, value in pairs
             )
         return points
+
+    def _unlimited_ids(self, ec2) -> set[str]:
+        # no ids = every burstable instance; a denied call keeps the old behaviour
+        ids: set[str] = set()
+        try:
+            for page in ec2.get_paginator("describe_instance_credit_specifications").paginate():
+                for spec in page.get("InstanceCreditSpecifications", []):
+                    if spec.get("CpuCredits") == "unlimited":
+                        ids.add(spec["InstanceId"])
+        except Exception as exc:  # noqa: BLE001
+            log.info("ec2 credit specs unavailable for %s: %s", self._provider.alias, exc)
+        return ids
 
     def _running_instance_ids(self, ec2) -> list[str]:
         ids: list[str] = []

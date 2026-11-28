@@ -16,6 +16,8 @@ from clont.providers.base import Provider
 # short metric `period`. 6-hour granularity -> ~56 points over the window.
 _WINDOW_DAYS = 14
 _PERIOD_SECONDS = 21600  # 6 hours
+# rds runs t3/t4g in unlimited mode only, a zero credit balance never throttles them
+_UNLIMITED_CLASSES = ("db.t3.", "db.t4g.")
 _GIB = 1_073_741_824     # FreeStorageSpace is bytes; AllocatedStorage is GiB
 
 # RDS DBInstanceStatus -> health. Anything not listed (creating, modifying,
@@ -51,7 +53,7 @@ class RDSHealthCollector:
 
     def _region_metrics(self, region: str) -> list[MetricPoint]:
         rds = self._provider.client("rds", region)
-        dbs = self._available_dbs(rds)  # {db_id: allocated_gib, 0 = skip free-storage}
+        dbs, unlimited = self._available_dbs(rds)  # {db_id: allocated_gib, 0 = skip free-storage}
         if not dbs:
             return []
 
@@ -60,7 +62,10 @@ class RDSHealthCollector:
         queries: list[dict] = []
         id_map: dict[str, tuple[str, int, str]] = {}
         for n, ((db_id, alloc), metric) in enumerate(
-            (db, m) for db in dbs.items() for m in ("FreeStorageSpace", "CPUCreditBalance")
+            (db, m)
+            for db in dbs.items()
+            for m in ("FreeStorageSpace", "CPUCreditBalance")
+            if not (m == "CPUCreditBalance" and db[0] in unlimited)
         ):
             qid = f"q{n}"
             id_map[qid] = (db_id, alloc, metric)
@@ -96,8 +101,8 @@ class RDSHealthCollector:
                     points.append(MetricPoint("CPUCreditBalance", val, "Count", ts, resource))
         return points
 
-    def _available_dbs(self, rds) -> dict[str, int]:
-        """Map of available DB instance id -> allocated storage (GiB).
+    def _available_dbs(self, rds) -> tuple[dict[str, int], set[str]]:
+        """Map of available DB instance id -> allocated storage (GiB), plus unlimited ids.
 
         An instance with storage autoscaling enabled is mapped to ``0`` so the
         free-storage forecast is skipped for it (its disk grows automatically, so
@@ -105,14 +110,17 @@ class RDSHealthCollector:
         while its CPU-credit signal is still collected.
         """
         dbs: dict[str, int] = {}
+        unlimited: set[str] = set()
         for page in rds.get_paginator("describe_db_instances").paginate():
             for raw in page.get("DBInstances", []):
                 db = _RDSInstance.model_validate(raw)
                 if db.status != "available":
                     continue
+                if db.instance_class.startswith(_UNLIMITED_CLASSES):
+                    unlimited.add(db.instance_id)
                 autoscaling = db.max_allocated_storage > db.allocated_storage
                 dbs[db.instance_id] = 0 if autoscaling else db.allocated_storage
-        return dbs
+        return dbs, unlimited
 
     def health(self) -> list[HealthCheck]:
         return for_each_region(self._provider, self._region_health, what="rds health")
