@@ -170,3 +170,24 @@ def test_idle_rec_flows_to_an_event_keyed_like_the_cloudwatch_one():
     recs = _recs(idle={"idleRecommendations": [_idle("i-1", "EC2Instance")]})
     [event] = RecommendationDetector().detect(recs)
     assert event.key == "finops:rec:prod:aws:ec2:idle:i-1"
+
+
+def test_not_enrolled_is_logged_once_across_cycles(monkeypatch, caplog):
+    # the daemon builds a new collector every cycle
+    import clont.finops.aws.compute_optimizer as co
+
+    monkeypatch.setattr(co, "_WARNED", {})
+    err = ClientError(
+        {"Error": {"Code": "OptInRequiredException", "Message": "not enrolled"}},
+        "GetIdleRecommendations",
+    )
+
+    class _CO(_FakeCO):
+        def get_idle_recommendations(self, **kw):
+            raise err
+
+    caplog.set_level("INFO", logger="clont.finops.aws.compute_optimizer")
+    for _ in range(3):
+        ComputeOptimizerCollector(_FakeProvider(_CO())).recommendations(None)
+    lines = [r for r in caplog.records if "compute optimizer (idle) not enabled" in r.getMessage()]
+    assert len(lines) == 1

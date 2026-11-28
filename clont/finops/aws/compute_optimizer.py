@@ -144,6 +144,9 @@ def _idle_summary(rec: _COIdleRec) -> str:
     return f"{rec.finding or 'Idle'}{window}{detail} — consider stopping or removing"
 
 
+_WARNED: dict[str, set[str]] = {}  # alias -> services already logged as off
+
+
 @register("finops", Cloud.AWS, "compute_optimizer")
 class ComputeOptimizerCollector:
     cloud = Cloud.AWS
@@ -172,7 +175,8 @@ class ComputeOptimizerCollector:
 
     def __init__(self, provider: Provider, tuning=None) -> None:
         self._provider = provider
-        self._warned_unavailable: set[str] = set()  # services already logged as off
+        # the daemon rebuilds collectors each cycle, so remember per alias, not per instance
+        self._warned_unavailable: set[str] = _WARNED.setdefault(provider.alias, set())
 
     def collect(self, period: Period) -> list[CostRecord]:
         return []  # rightsizing advice only, no spend records

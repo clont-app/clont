@@ -20,6 +20,7 @@ from clont.providers.base import Provider
 log = get_logger("clont.monitoring.aws.health")
 
 _OPEN = {"eventStatusCodes": ["open", "upcoming"]}
+_LOGGED: set[str] = set()  # aliases already told health is off, once per process
 
 
 @register("monitoring", Cloud.AWS, "health")
@@ -35,7 +36,9 @@ class HealthEventsCollector:
             client = self._provider.client("health", "us-east-1")  # global endpoint
             return self._collect(client)
         except ClientError as exc:  # SubscriptionRequiredException / AccessDenied
-            log.info("aws health unavailable for %s: %s", self._provider.alias, exc)
+            if self._provider.alias not in _LOGGED:
+                log.info("aws health unavailable for %s: %s", self._provider.alias, exc)
+                _LOGGED.add(self._provider.alias)
             return []
 
     def _collect(self, client) -> list[HealthCheck]:

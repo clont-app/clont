@@ -120,3 +120,21 @@ def test_aws_health_subscription_denied_returns_empty():
 
     checks = HealthEventsCollector(_FakeProvider({"health": _DenyClient()})).health()
     assert checks == []
+
+
+def test_aws_health_unavailable_is_logged_once_across_cycles(monkeypatch, caplog):
+    import clont.monitoring.aws.health as health_mod
+
+    monkeypatch.setattr(health_mod, "_LOGGED", set())
+
+    class _DenyClient:
+        def get_paginator(self, name):
+            raise ClientError(
+                {"Error": {"Code": "SubscriptionRequiredException", "Message": "no support plan"}},
+                "DescribeEvents",
+            )
+
+    caplog.set_level("INFO", logger="clont.monitoring.aws.health")
+    for _ in range(3):
+        HealthEventsCollector(_FakeProvider({"health": _DenyClient()})).health()
+    assert sum("aws health unavailable" in r.getMessage() for r in caplog.records) == 1
