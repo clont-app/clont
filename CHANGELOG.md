@@ -1,5 +1,12 @@
 # changelog
 
+## 0.5.2
+
+### fixes
+
+- "compute optimizer not enabled" and "aws health unavailable" are logged once
+  per account per process, not on every daemon cycle
+
 ## 0.5.1
 
 ### upgrading
