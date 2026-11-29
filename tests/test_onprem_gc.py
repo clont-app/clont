@@ -559,22 +559,73 @@ def _fresh_ds(**extra):
     return _ds(**{"info.timestamp": FREE_AT, **extra})
 
 
-def test_a_lagging_running_vm_is_no_phantom_gap_and_blinds_its_datastore(caplog):
-    # vcsa-1 on lab1: grew 25 gib, layout 25 min behind. 100 more gib used than claimed
+def test_a_layout_from_before_power_on_is_no_phantom_gap_and_blinds_its_datastore(caplog):
+    # vcsa-1 on lab1: layout taken before boot, no swap files in it, 100 gib used unclaimed
     grown = _fresh_ds(**{"summary.freeSpace": 1400 * GIB})
-    built = site([_file("[san-01] scratch/loose-flat.vmdk", 4)], datastores=grown, vms=_lagging_vms(25))
+    vms = _lagging_vms(25)
+    vms["vim.VirtualMachine:vm-10"]["runtime.bootTime"] = FREE_AT - timedelta(minutes=20)
+    built = site([_file("[san-01] scratch/loose-flat.vmdk", 4)], datastores=grown, vms=vms)
     with caplog.at_level(logging.WARNING):
         result = gc.sweep(built, FinOpsTuning(), NOW)
         recs = advise(built)
     assert result.garbage == ()
     assert result.judged == ()
-    assert "layout of app-01 is 25 min older than the free-space reading" in result.reasons["san-01"]
+    assert "app-01: layout is older than its power-on" in result.reasons["san-01"]
     assert by_kind(recs, "unaccounted-storage") == []
     assert by_kind(recs, "orphaned-vmdk") == []
     assert any(
         "san-01 left out of the gap" in r.getMessage() and "hostsvc/datastore/refresh" in r.getMessage()
         for r in caplog.records
     )
+
+
+def test_a_vm_up_for_days_with_a_matching_layout_is_not_stale():
+    # esxi-1 on lab1: layoutEx.timestamp sits at power-on for as long as the vm runs
+    vms = _lagging_vms(3 * 24 * 60)
+    vms["vim.VirtualMachine:vm-10"]["runtime.bootTime"] = FREE_AT - timedelta(days=3, seconds=30)
+    built = site([_file("[san-01] scratch/loose-flat.vmdk", 4)], datastores=_fresh_ds(), vms=vms)
+    assert gc.stale(built, FinOpsTuning()) == {}
+    result = gc.sweep(built, FinOpsTuning(), NOW)
+    assert result.judged == (DS,)
+    assert paths(result) == [("orphaned-vmdk", "[san-01] scratch/loose.vmdk")]
+
+
+def test_a_disk_bigger_on_disk_than_in_the_layout_is_stale():
+    grown = [f for f in _live_files() if f.path != "[san-01] app-01/app-01-flat.vmdk"]
+    grown.append(_file("[san-01] app-01/app-01-flat.vmdk", 70))
+    built = replace(site(datastores=_fresh_ds(), vms=_lagging_vms(60)), files={DS: tuple(grown)})
+    [(vm, why)] = gc.stale(built, FinOpsTuning())[DS]
+    assert vm == "app-01" and "app-01-flat.vmdk is 10.0 GiB bigger" in why
+    assert gc.sweep(built, FinOpsTuning(), NOW).judged == ()
+
+
+def test_a_thin_disk_a_little_past_its_layout_is_not_stale():
+    grown = [f for f in _live_files() if f.path != "[san-01] app-01/app-01-flat.vmdk"]
+    grown.append(_file("[san-01] app-01/app-01-flat.vmdk", Decimal("60.5")))
+    built = replace(site(datastores=_fresh_ds(), vms=_lagging_vms(60)), files={DS: tuple(grown)})
+    assert gc.stale(built, FinOpsTuning()) == {}
+
+
+def test_a_new_file_in_the_vm_folder_the_layout_misses_is_stale():
+    # a snapshot taken after the layout: its delta is the vm's, not garbage
+    delta = _file("[san-01] app-01/app-01-000001-delta.vmdk", 2, modified=FREE_AT)
+    built = site([delta], datastores=_fresh_ds(), vms=_lagging_vms(60))
+    [(_, why)] = gc.stale(built, FinOpsTuning())[DS]
+    assert "app-01-000001-delta.vmdk is newer than its layout" in why
+    assert gc.sweep(built, FinOpsTuning(), NOW).garbage == ()
+
+
+def test_an_old_unlisted_file_in_the_vm_folder_is_no_drift():
+    # older than the layout, so the layout saw the folder with it: an orphan, not a lag
+    built = site([_file("[san-01] app-01/old-copy-flat.vmdk", 4)], datastores=_fresh_ds(), vms=_lagging_vms(60))
+    assert gc.stale(built, FinOpsTuning()) == {}
+    assert paths(gc.sweep(built, FinOpsTuning(), NOW)) == [("orphaned-vmdk", "[san-01] app-01/old-copy.vmdk")]
+
+
+def test_an_old_layout_with_no_browse_is_still_stale():
+    built = site(datastores=_fresh_ds(), vms=_lagging_vms(25), browsed=False)
+    [(_, why)] = gc.stale(built, FinOpsTuning())[DS]
+    assert "25 min older than the free-space reading and no browse" in why
 
 
 def test_a_lagging_vm_leaves_its_datastores_out_and_the_rest_is_still_priced():
@@ -615,21 +666,24 @@ def test_a_lag_under_the_threshold_is_not_stale():
     built = site(datastores=_fresh_ds(), vms=_lagging_vms(9))
     assert gc.stale(built, FinOpsTuning()) == {}
     assert gc.sweep(built, FinOpsTuning(), NOW).judged == (DS,)
-    # and the knob moves it
-    assert DS in gc.stale(built, FinOpsTuning(onprem_layout_max_lag_minutes=5))
+    # and the knob moves it, past it the layout gets checked: no browse, nothing to check by
+    blind = site(datastores=_fresh_ds(), vms=_lagging_vms(9), browsed=False)
+    assert DS in gc.stale(blind, FinOpsTuning(onprem_layout_max_lag_minutes=5))
 
 
-def test_a_running_vm_with_no_layout_time_is_an_unknown_lag():
-    # the datastore says when it read free space, the vm doesn't: its lag can't be ruled out
+def test_a_running_vm_with_no_layout_time_is_checked_against_the_browse():
     built = site([_file("[san-01] scratch/x.vmdk", 4)], datastores=_fresh_ds(), vms=_vms())
-    assert gc.stale(built, FinOpsTuning()) == {DS: [("app-01", None)]}
-    result = gc.sweep(built, FinOpsTuning(), NOW)
-    assert result.garbage == () and result.judged == ()
-    assert "no layout time for running app-01" in result.reasons["san-01"]
-    assert "unknown" in result.reasons["san-01"]
-    recs = advise(built)
-    assert by_kind(recs, "orphaned-vmdk") == []
-    assert by_kind(recs, "unaccounted-storage") == []
+    assert gc.stale(built, FinOpsTuning()) == {}
+    # anything unlisted in its folder can't be dated against the layout, so it's drift
+    built = site([_file("[san-01] app-01/x-flat.vmdk", 4)], datastores=_fresh_ds(), vms=_vms())
+    assert DS in gc.stale(built, FinOpsTuning())
+
+
+def test_a_running_vm_with_no_layout_time_and_no_browse_is_an_unknown_lag():
+    built = site(datastores=_fresh_ds(), vms=_vms(), browsed=False)
+    [(_, why)] = gc.stale(built, FinOpsTuning())[DS]
+    assert "unknown" in why
+    assert by_kind(advise(built), "unaccounted-storage") == []
 
 
 def test_a_powered_off_vm_with_no_layout_time_is_not_stale():

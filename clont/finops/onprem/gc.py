@@ -37,9 +37,9 @@ conservative all the way, a false "garbage" deletes someone's data:
   vmx that may name a loose disk
 * a vm with no `layoutEx` could own any file on the datastores it uses, so those are
   all-live. one that doesn't say which datastores it uses turns gc off for the site
-* so is a running vm whose layout is older than the free-space reading of a datastore it
-  uses (`onprem_layout_max_lag_minutes`): it has grown since, and its new blocks would
-  read as nobody's. a running vm with no layout time there is the same, its lag unknown
+* so is a running vm whose layout no longer matches the disk, see `stale`: it has grown
+  since, and its new blocks would read as nobody's. an old layout time alone is not
+  that, esxi never restamps a running vm's layout
 * unknown modification time is never old enough
 * a folder with a stray vmx and anything live in it is all-live, the vmx may name the rest
 
@@ -71,6 +71,9 @@ _ROOT_DIRS = ("fcd", "catalog", "kubevols")
 _NOT_DISKS = (".iso", ".ova", ".ovf", ".img", ".flp")
 # browse paths on these don't name what layoutEx names, so nothing could ever match
 _BLIND_KINDS = ("vsan", "vvol")
+# a thin disk grows a little all day, only this much past its layout means stale
+_DRIFT_GIB = Decimal(1)
+_BOOT_SLACK = timedelta(minutes=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,19 +227,27 @@ def sweep(
     )
 
 
-def stale(
-    site: SiteInventory, tuning: FinOpsTuning
-) -> dict[str, list[tuple[str, float | None]]]:
-    """datastore moref -> (vm, minutes) for running vms whose layout lags its free space.
+def stale(site: SiteInventory, tuning: FinOpsTuning) -> dict[str, list[tuple[str, str]]]:
+    """datastore moref -> (vm, why) for running vms whose layout no longer matches the disk.
+
+    an old layout time alone proves nothing: esxi stamps `layoutEx` at power-on and leaves
+    it, so a vm up for days always looks behind. a layout under the lag limit is trusted,
+    an older one is checked against what's there:
+
+    * taken before the vm booted: it predates the swap files, stale
+    * the datastore was browsed: stale only if a file in the vm's folders is newer than
+      the layout and nobody's, or a disk it names is bigger on disk than in the layout
+    * not browsed: nothing to check against, stale as before
 
     a powered-off vm doesn't grow, an old layout on it is fine. a datastore with no free
-    time has nothing to compare against and is never stale. a running vm with no layout
-    time on one that has it is: its lag is unknown, minutes is none
+    time has nothing to compare against and is never stale
     """
     limit = float(tuning.onprem_layout_max_lag_minutes)
     by_uid = {ds.uid: ds for ds in site.datastores}
     by_name = {_key(ds.name): ds.uid for ds in site.datastores}
-    out: dict[str, list[tuple[str, float | None]]] = {}
+    named = {_norm(f.path) for vm in site.vms() for f in vm.files}
+    named |= {_norm(p) for vm in site.vms() for p in vm.device_files}
+    out: dict[str, list[tuple[str, str]]] = {}
     for vm in site.vms():
         if not vm.powered_on:
             continue
@@ -244,32 +255,57 @@ def stale(
             ds = by_uid.get(uid)
             if ds is None or ds.free_at is None:
                 continue
-            if vm.layout_at is None:
-                out.setdefault(uid, []).append((vm.name, None))
-                continue
-            lag = (ds.free_at - vm.layout_at).total_seconds() / 60
-            if lag > limit:
-                out.setdefault(uid, []).append((vm.name, lag))
+            lag = None
+            if vm.layout_at is not None:
+                lag = (ds.free_at - vm.layout_at).total_seconds() / 60
+                if lag <= limit:
+                    continue
+            why = _drift(vm, ds, site.files.get(uid), named, lag)
+            if why:
+                out.setdefault(uid, []).append((vm.name, why))
     return out
 
 
-def lag_reason(rows: list[tuple[str, float | None]]) -> str:
-    known = [(name, lag) for name, lag in rows if lag is not None]
-    unknown = [name for name, lag in rows if lag is None]
-    parts = []
-    if known:
-        worst = max(lag for _, lag in known)
-        parts.append(
-            f"layout of {_few([n for n, _ in known])} is {worst:.0f} min older than the "
-            "free-space reading"
-        )
-    if unknown:
-        parts.append(
-            f"no layout time for running {_few(unknown)}, so its lag behind the free-space "
-            "reading is unknown"
-        )
+def _drift(
+    vm: Vm,
+    ds: Datastore,
+    files: Iterable[DatastoreFile] | None,
+    named: set[str],
+    lag: float | None,
+) -> str:
+    """why this vm's old layout can't be trusted on this datastore, empty when it can"""
+    booted = vm.booted_at
+    if vm.layout_at is not None and booted is not None and vm.layout_at < booted - _BOOT_SLACK:
+        return "layout is older than its power-on, the swap files aren't in it"
+    if files is None:
+        if lag is None:
+            return "no layout time and no browse, its lag behind the free-space reading is unknown"
+        return f"layout is {lag:.0f} min older than the free-space reading and no browse to check it"
+    here = _key(ds.name)
+    mine = {_norm(f.path): f for f in vm.files if _key(_split(f.path)[0]) == here}
+    folders = {_folder(path) for path in mine}
+    for f in files:
+        path = _norm(f.path)
+        if path in mine:
+            if f.size_gib > mine[path].size_gib + _DRIFT_GIB:
+                grew = f.size_gib - mine[path].size_gib
+                return f"{_split(f.path)[1]} is {grew:.1f} GiB bigger on disk than in its layout"
+            continue
+        if path in named or _folder(path) not in folders:
+            continue
+        if f.modified is None or vm.layout_at is None or f.modified > vm.layout_at:
+            return f"{_split(f.path)[1]} is newer than its layout and not in it"
+    return ""
+
+
+def lag_reason(rows: list[tuple[str, str]]) -> str:
+    parts = [f"{name}: {why}" for name, why in rows[:3]]
+    if len(rows) > 3:
+        parts.append(f"and {len(rows) - 3} more")
     return (
-        "; ".join(parts) + " — refresh the datastore (`vim-cmd hostsvc/datastore/refresh`) "
+        "stale vm layout, "
+        + "; ".join(parts)
+        + " — refresh the datastore (`vim-cmd hostsvc/datastore/refresh`) "
         "or wait a few minutes and rerun"
     )
 

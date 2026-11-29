@@ -105,6 +105,7 @@ VM_PATHS = (
     "layoutEx.snapshot",
     "layoutEx.disk",
     "layoutEx.timestamp",
+    "runtime.bootTime",
     "runtime.consolidationNeeded",
     "config.files.vmPathName",
     # the datastores a vm uses, so a vm with no layout blinds only those

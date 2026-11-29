@@ -450,6 +450,8 @@ def test_layout_and_free_space_timestamps_are_read():
     assert vm.layout_at == datetime(2026, 11, 20, 9, 50, tzinfo=UTC)
     assert _one_vm({**SNAP_VM, "layoutEx.timestamp": at}).layout_at == at
     assert _one_vm(SNAP_VM).layout_at is None
+    assert _one_vm({**SNAP_VM, "runtime.bootTime": at}).booted_at == at
+    assert _one_vm(SNAP_VM).booted_at is None
     datastores = {"vim.Datastore:ds-1": {**DATASTORES["vim.Datastore:ds-1"], "info.timestamp": at}}
     assert build_site({}, {}, datastores, {}).datastores[0].free_at == at
     assert build_site({}, {}, DATASTORES, {}).datastores[0].free_at is None

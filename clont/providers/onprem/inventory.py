@@ -154,6 +154,8 @@ class Vm:
     # when `layoutEx` / `summary.storage` were last refreshed, the older of the two,
     # a running vm's lags its datastores' free space by minutes, sometimes far more
     layout_at: datetime | None = None
+    # `runtime.bootTime`, a layout from before it has no swap files in it
+    booted_at: datetime | None = None
     # every datastore path a device backs onto: disks, cdrom isos, floppies, serial files
     # layoutEx leaves out a mounted iso, this doesn't
     device_files: tuple[str, ...] = ()
@@ -745,6 +747,7 @@ def _vm(vm_id: str, props: dict[str, object], host_names: dict[str, str]) -> Vm:
             _when(props.get("layoutEx.timestamp")),
             _when(props.get("summary.storage.timestamp")),
         ),
+        booted_at=_when(props.get("runtime.bootTime")),
         device_files=_device_files(props.get("config.hardware.device")),
     )
 

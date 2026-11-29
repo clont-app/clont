@@ -247,12 +247,15 @@ host the login can't read, a peer site that didn't answer, an unregistered vmx
 that could name a loose disk — is spelled out in the finding as `low
 confidence: …`. whatever gc lists comes off `unaccounted-storage`, so a GiB
 is never priced twice, and if gc ever lists more than the gap on a datastore its
-rows are dropped as a clont bug. esxi refreshes a running vm's layout minutes
-after the datastore's free space, so a vm that just grew would read as space
-nobody holds: when the layout is more than `onprem_layout_max_lag_minutes` (10)
-behind, that datastore is all-live for gc and left out of `unaccounted-storage`,
-and the summary says so. a running vm with no layout time on a datastore that
-has a free-space time is the same, its lag unknown. rerun after a few minutes,
+rows are dropped as a clont bug. a running vm's layout can fall behind what it
+holds, and then its new blocks would read as space nobody holds. the layout time
+alone can't tell: esxi stamps it at power-on and leaves it there. so a layout
+more than `onprem_layout_max_lag_minutes` (10) behind the free-space reading is
+checked against the disk, and is stale when it was taken before the vm booted, a
+disk it names is over 1 GiB bigger on disk, or the vm's folder holds a file newer
+than the layout that nobody names. with no browse there's nothing to check, so
+an old layout is stale. a stale datastore is all-live for gc and left out of
+`unaccounted-storage`, and the summary says so. rerun after a few minutes,
 or `vim-cmd hostsvc/datastore/refresh`.
 
 `cns-leftover` is just as careful. a cluster id belongs to a cluster clont reads
