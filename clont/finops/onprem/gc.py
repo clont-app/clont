@@ -179,7 +179,8 @@ def sweep(
         why = _not_judged(ds, dead)
         if not why and ds.url and _url(ds.url) in hidden_there:
             alias, count = hidden_there[_url(ds.url)]
-            why = f"{count} vm(s) of site {alias} with files on it are hidden from that login"
+            who = f"{count} vm(s)" if count else "vms"
+            why = f"{who} of site {alias} with files on it are hidden from that login"
         if not why and ds.uid in blind:
             why = f"no layoutEx for {_few(blind[ds.uid])}"
         if not why and ds.uid in lagging:
@@ -338,6 +339,8 @@ def _not_judged(ds: Datastore, dead: set[str]) -> str:
         return f"mounted by {len(ds.unseen_hosts)} host(s) outside this pass"
     if ds.hidden_vms:
         return f"{len(ds.hidden_vms)} vm(s) with files on it are hidden from this login"
+    if ds.hidden_gib:
+        return f"{ds.hidden_gib:.1f} GiB of thin disks on it belong to vms hidden from this login"
     if not ds.mount_hosts:
         return "its mount list never came back"
     if (ds.kind or "").lower() in _BLIND_KINDS:
@@ -436,7 +439,7 @@ def _peer_hidden(peers: list[Peer]) -> dict[str, tuple[str, int]]:
         if peer.site is None:
             continue
         for ds in peer.site.datastores:
-            if ds.url and ds.hidden_vms:
+            if ds.url and (ds.hidden_vms or ds.hidden_gib):
                 out.setdefault(_url(ds.url), (peer.alias, len(ds.hidden_vms)))
     return out
 
@@ -457,17 +460,20 @@ def _site_doubts(site: SiteInventory, peers: list[Peer]) -> tuple[str, ...]:
             f"{len(site.hidden_vms)} vm(s) on this site are hidden from clont's login, "
             "they could use it"
         )
+    elif _hides(site):
+        out.append("vms on this site are hidden from clont's login, they could use it")
     failed = sorted(peer.alias for peer in peers if peer.site is None)
     if failed:
         out.append(f"site {', '.join(failed)} could not be read, its vms could use it")
     ours = {_url(ds.url) for ds in site.datastores if ds.url}
     for peer in peers:
-        if peer.site is None or not peer.site.hidden_vms:
+        if peer.site is None or not (peer.site.hidden_vms or _hides(peer.site)):
             continue
         # only a peer that shares an array with us can hide a vm that uses it
         if any(ds.url and _url(ds.url) in ours for ds in peer.site.datastores):
+            count = f"{len(peer.site.hidden_vms)} vm(s)" if peer.site.hidden_vms else "vms"
             out.append(
-                f"{len(peer.site.hidden_vms)} vm(s) on site {peer.alias} are hidden from "
+                f"{count} on site {peer.alias} are hidden from "
                 "clont's login, they could use it"
             )
     return tuple(out)
@@ -489,8 +495,14 @@ def _stray_doubt(strays: tuple[str, ...]) -> str:
     return f"an unregistered vmx ({_few(list(strays), 2)}) could still name it"
 
 
+def _hides(site: SiteInventory) -> bool:
+    return any(ds.hidden_gib for ds in site.datastores)
+
+
 def _url(value: str) -> str:
-    return value.strip().rstrip("/").lower()
+    # vcenter says `ds:///vmfs/volumes/<id>/`, a host agent `/vmfs/volumes/<id>`
+    value = value.strip().lower()
+    return value.removeprefix("ds://").rstrip("/")
 
 
 def _claimed(site: SiteInventory) -> dict[str, Decimal]:

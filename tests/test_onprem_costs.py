@@ -716,3 +716,13 @@ def test_preflight_is_quiet_about_browse_when_granted_or_turned_off():
     provider, _, _ = provider_with(site, grants=denied, inventory=INVENTORY | {"browse": False})
     assert provider.preflight() == []
     assert provider.sessions[-1].grant_checks == 0
+
+
+def test_only_a_vcenter_gc_pass_reads_per_datastore_usage():
+    # a host agent's uncommitted total counts loose thin files, the sum would call them hidden vms
+    from clont.providers.onprem.vsphere import GC_VM_PATHS, VCENTER_GC_VM_PATHS, VM_PATHS
+
+    assert "storage.perDatastoreUsage" not in VM_PATHS
+    assert "storage.perDatastoreUsage" not in GC_VM_PATHS
+    assert set(GC_VM_PATHS) < set(VCENTER_GC_VM_PATHS)
+    assert "storage.perDatastoreUsage" in VCENTER_GC_VM_PATHS

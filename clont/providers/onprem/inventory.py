@@ -49,6 +49,8 @@ if TYPE_CHECKING:  # metrics.py reads Vm, so the import only goes one way at run
     from clont.providers.onprem.metrics import Usage
 
 BYTES_PER_GIB = Decimal(1024**3)
+# vcenter sums the per-vm numbers itself, so they match to the byte; this is rounding room
+HIDDEN_SLACK_GIB = Decimal(1)
 MIB_PER_GIB = Decimal(1024)
 
 # {moref id -> {leaf property path -> value}}, exactly what the property collector gives
@@ -92,6 +94,9 @@ class Datastore:
     vms: tuple[str, ...] = ()
     # the ones of those the vm read never returned: a folder this login can't see
     hidden_vms: tuple[str, ...] = ()
+    # thin space the datastore promises past what the visible vms claim on it. vcenter
+    # drops a vm this login can't see from every list, this sum is the one it doesn't filter
+    hidden_gib: Decimal = Decimal(0)
 
     @property
     def overcommit(self) -> Decimal:
@@ -521,7 +526,7 @@ def build_site(
     host_names = {host_id: host.name for host_id, host in host_objects.items()}
     vm_objects = {vm_id: _vm(vm_id, props, host_names) for vm_id, props in vms.items()}
     ds_objects = {
-        ds_id: _seen_by(_datastore(ds_id, props), host_objects, vm_objects)
+        ds_id: _seen_by(_datastore(ds_id, props), host_objects, vm_objects, props, vms)
         for ds_id, props in datastores.items()
     }
 
@@ -752,12 +757,43 @@ def _vm(vm_id: str, props: dict[str, object], host_names: dict[str, str]) -> Vm:
     )
 
 
-def _seen_by(datastore: Datastore, hosts: dict[str, Host], vms: dict[str, Vm]) -> Datastore:
+def _seen_by(
+    datastore: Datastore,
+    hosts: dict[str, Host],
+    vms: dict[str, Vm],
+    props: dict[str, object],
+    vm_props: Props,
+) -> Datastore:
     unseen = tuple(host for host in datastore.mount_hosts if host not in hosts)
     hidden = tuple(vm for vm in datastore.vms if vm not in vms)
-    if not unseen and not hidden:
+    gap = _hidden_gib(datastore, props, vm_props)
+    if not unseen and not hidden and not gap:
         return datastore
-    return replace(datastore, unseen_hosts=unseen, hidden_vms=hidden)
+    return replace(datastore, unseen_hosts=unseen, hidden_vms=hidden, hidden_gib=gap)
+
+
+def _hidden_gib(datastore: Datastore, props: dict[str, object], vm_props: Props) -> Decimal:
+    """`summary.uncommitted` minus what the visible vms claim there, 0 under the slack.
+
+    no answer either way (no total, a vm without `storage.perDatastoreUsage`) is 0: the
+    check only adds doubt, it never clears any. a thick hidden vm has nothing uncommitted
+    and stays invisible to it
+    """
+    total = props.get("summary.uncommitted")
+    if total is None:
+        return Decimal(0)
+    claimed = 0
+    for vm_id in datastore.vms:
+        if vm_id not in vm_props:
+            continue
+        usage = vm_props[vm_id].get("storage.perDatastoreUsage")
+        if usage is None:
+            return Decimal(0)
+        for row in _items(usage):
+            if isinstance(row, dict) and _text(row.get("datastore")) == datastore.uid:
+                claimed += _int(row.get("uncommitted"))
+    gap = Decimal(_int(total) - claimed) / BYTES_PER_GIB
+    return gap if gap > HIDDEN_SLACK_GIB else Decimal(0)
 
 
 def _device_files(value: object) -> tuple[str, ...]:

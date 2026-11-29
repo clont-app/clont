@@ -889,3 +889,39 @@ def test_vms_a_host_or_datastore_names_but_the_read_never_returned_are_hidden():
     [ds] = site.datastores
     assert ds.vms == ("vim.VirtualMachine:v1", "vim.VirtualMachine:v9")
     assert ds.hidden_vms == ("vim.VirtualMachine:v9",)
+
+
+def _thin(uncommitted, usage):
+    hosts = {
+        "vim.HostSystem:h1": {
+            "name": "esx-01",
+            "hardware.cpuInfo.numCpuCores": 4,
+            "hardware.memorySize": 8 * 1024**3,
+            "datastore": ["vim.Datastore:d1"],
+            "vm": ["vim.VirtualMachine:v1"],
+        }
+    }
+    ds = {"name": "ds1", "summary.capacity": 100 * 1024**3, "vm": ["vim.VirtualMachine:v1"]}
+    if uncommitted is not None:
+        ds["summary.uncommitted"] = uncommitted * 1024**3
+    vm = {"name": "web", "runtime.host": "vim.HostSystem:h1"}
+    if usage is not None:
+        vm["storage.perDatastoreUsage"] = [
+            {"datastore": "vim.Datastore:d1", "uncommitted": usage * 1024**3},
+            {"datastore": "vim.Datastore:other", "uncommitted": 50 * 1024**3},
+        ]
+    [built] = build_site({}, hosts, {"vim.Datastore:d1": ds}, {"vim.VirtualMachine:v1": vm}).datastores
+    return built
+
+
+def test_thin_space_no_visible_vm_claims_is_a_hidden_vm():
+    # vcenter drops a vm behind NoAccess from datastore.vm, its uncommitted it doesn't
+    assert _thin(31, 20).hidden_gib == Decimal(11)
+    assert _thin(31, 20).hidden_vms == ()
+
+
+def test_the_uncommitted_check_never_guesses():
+    assert _thin(20, 20).hidden_gib == 0
+    assert _thin(20.5, 20).hidden_gib == 0  # under the slack
+    assert _thin(None, 20).hidden_gib == 0
+    assert _thin(31, None).hidden_gib == 0  # a vm that didn't say, no verdict

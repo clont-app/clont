@@ -947,3 +947,22 @@ def test_a_shared_array_the_peers_login_sees_hidden_vms_on_is_not_judged():
     assert DS in result.unreliable
     recs = advise(built, peers=[("b", hidden)])
     assert by_kind(recs, "orphaned-vmdk") == []
+
+
+def test_thin_space_of_a_hidden_vm_makes_its_datastore_all_live():
+    # a real vcenter filters the hidden vm out of every list, only the uncommitted sum shows it
+    built = site(_foreign(), datastores=_ds())
+    [ds] = built.datastores
+    built = replace(built, datastores=(replace(ds, hidden_gib=Decimal("10.7")),))
+    result = gc.sweep(built, FinOpsTuning(), NOW)
+    assert result.garbage == () and result.judged == ()
+    assert "10.7 GiB of thin disks on it belong to vms hidden" in result.reasons["san-01"]
+    assert DS in result.unreliable
+
+
+def test_a_host_agent_peer_matches_a_vcenter_url():
+    # vcenter says ds:///vmfs/volumes/<id>/, a host agent /vmfs/volumes/<id>
+    built = site(_foreign(), datastores=_with_url())
+    bare = URL.removeprefix("ds://").rstrip("/")
+    peer = _peer({"vim.VirtualMachine:vm-50": _theirs("b-db")}, url=bare)
+    assert gc.sweep(built, FinOpsTuning(), NOW, peers=[peer]).garbage == ()

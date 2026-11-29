@@ -119,6 +119,9 @@ VM_PATHS = (
 # the gc pass only: a mounted iso is in no layout, and gc must not call it nobody's. every
 # vm's full device list is too much for the hourly cost pass
 GC_VM_PATHS = (*VM_PATHS, "config.hardware.device")
+# vcenter only, summed against the datastore total to catch a vm the login can't see
+# a host agent's total counts loose thin files too, 17 GiB off on esxi-1 with nothing hidden
+VCENTER_GC_VM_PATHS = (*GC_VM_PATHS, "storage.perDatastoreUsage")
 FOLDER_PATHS = ("name", "parent")
 DATACENTER_PATHS = ("name",)
 
@@ -277,7 +280,9 @@ class VsphereInventory:
         compute = self.properties(vim.ComputeResource, COMPUTE_PATHS)
         hosts = self.properties(vim.HostSystem, HOST_PATHS)
         datastores = self.properties(vim.Datastore, DATASTORE_PATHS)
-        vm_paths = GC_VM_PATHS if devices else VM_PATHS
+        vm_paths = VM_PATHS
+        if devices:
+            vm_paths = VCENTER_GC_VM_PATHS if self.api_type == VCENTER else GC_VM_PATHS
         vms = self.properties(vim.VirtualMachine, vm_paths)
         # only to qualify a pool name: two datacenters may each hold a "prod" cluster
         folders = self.properties(vim.Folder, FOLDER_PATHS)
@@ -295,6 +300,8 @@ class VsphereInventory:
                     site, layout_lag_minutes
                 ):
                     vms = self.properties(vim.VirtualMachine, vm_paths)
+                    # the uncommitted total moves with the refresh, it is read again too
+                    datastores = self.properties(vim.Datastore, DATASTORE_PATHS)
                     fresh = build_site(
                         clusters, hosts, datastores, vms, folders | compute, datacenters
                     )
