@@ -1,5 +1,19 @@
 # changelog
 
+## 0.5.5
+
+### fixes
+
+- vsphere gc no longer calls a vm the login can't see garbage. a real vcenter drops
+  such a vm from every list (`host.vm`, `datastore.vm`, even the permission read), so
+  the old check never fired; now the datastore's `summary.uncommitted` is summed
+  against the visible vms, and a gap over 1 GiB makes that datastore all-live with a
+  reason. vcenter only, a host agent's total counts loose files too. a thick hidden
+  vm is still not seen
+- a standalone esxi host as a peer of a vcenter now matches shared datastores. the
+  host says `/vmfs/volumes/<id>`, vcenter `ds:///vmfs/volumes/<id>/`, so the peer's
+  vms never kept anything live
+
 ## 0.5.4
 
 ### fixes
