@@ -1,5 +1,21 @@
 # changelog
 
+## 0.5.6
+
+### docs
+
+- docs checked against the code, stale bits fixed: `repeat_hours` (not
+  `repeat_after`), `clont --help` (there is no `--version`), the spike baseline is
+  a median of past same weekdays, preflight probes a few grants not the whole policy
+- added what was missing: the `api` block, ami gc keys, agent spend keys and a
+  findings section for it, `channels.state_file`, chart `persistence.*`, the event
+  collector and `RefreshStorageInfo` in the vsphere call list
+- 0.5.5 hidden-vm guard and esxi peers explained, with the known limit: a thick
+  hidden vm is still not seen, only the age gate and `onprem_gc_keep` protect it
+- one alias per aws account, not per environment, or every event comes twice
+- `clont.example.yaml` now lists every finops key, plus `inventory.cns_clusters`
+- contributing: `uv sync`, dev is a dependency group, not an extra
+
 ## 0.5.5
 
 ### fixes
