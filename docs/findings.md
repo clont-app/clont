@@ -253,10 +253,12 @@ alone can't tell: esxi stamps it at power-on and leaves it there. so a layout
 more than `onprem_layout_max_lag_minutes` (10) behind the free-space reading is
 checked against the disk, and is stale when it was taken before the vm booted, a
 disk it names is over 1 GiB bigger on disk, or the vm's folder holds a file newer
-than the layout that nobody names. with no browse there's nothing to check, so
-an old layout is stale. a stale datastore is all-live for gc and left out of
-`unaccounted-storage`, and the summary says so. rerun after a few minutes,
-or `vim-cmd hostsvc/datastore/refresh`.
+than the layout that nobody names. a vm that fails the check gets one
+`RefreshStorageInfo` (allowed under Read-Only, it only restamps the layout) and
+is read again, so a layout that was just old stops counting. with no browse
+there's nothing to check, so an old layout is stale. a datastore still stale
+after the refresh is all-live for gc and left out of `unaccounted-storage`, and
+the summary says so. rerun after a few minutes.
 
 `cns-leftover` is just as careful. a cluster id belongs to a cluster clont reads
 only when `inventory.cns_clusters` maps it: two clusters with the same csi

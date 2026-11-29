@@ -328,6 +328,36 @@ def test_a_full_pass_with_browse_stays_read_only(session):
     assert "CnsQueryVolume" in seen
 
 
+def test_a_stale_layout_gets_a_storage_refresh_and_a_second_read(session, monkeypatch):
+    from clont.providers.onprem.vsphere import VsphereInventory
+
+    asked = []
+    # vcsim's layouts are always fresh, so say every running vm is stale
+    monkeypatch.setattr(gc, "stale_vms", lambda site, _t: {vm.uid for vm in site.vms() if vm.running})
+    original = VsphereInventory.properties
+    reads = []
+
+    def counted(self, managed_type, paths):
+        reads.append(managed_type.__name__)
+        return original(self, managed_type, paths)
+
+    monkeypatch.setattr(VsphereInventory, "properties", counted)
+    with _soap_spy(session) as called:
+        site = session.site(browse=True, devices=True, layout_lag_minutes=10)
+        asked = list(called)
+    running = [vm for vm in site.vms() if vm.running]
+    assert running
+    assert asked.count("RefreshStorageInfo") == len(running)
+    assert reads.count("vim.VirtualMachine") == 2
+    assert site.files, "the second read must keep the browse"
+
+
+def test_no_lag_limit_no_refresh(session):
+    with _soap_spy(session) as called:
+        session.site(browse=True, devices=True)
+    assert "RefreshStorageInfo" not in called
+
+
 def test_cns_answers_on_the_vsan_endpoint_with_our_cookie(session):
     # the stub, the path, the version and the moref: an empty list, not a fault
     found = session.cns()

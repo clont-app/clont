@@ -39,7 +39,8 @@ conservative all the way, a false "garbage" deletes someone's data:
   all-live. one that doesn't say which datastores it uses turns gc off for the site
 * so is a running vm whose layout no longer matches the disk, see `stale`: it has grown
   since, and its new blocks would read as nobody's. an old layout time alone is not
-  that, esxi never restamps a running vm's layout
+  that, esxi never restamps a running vm's layout. the browsed pass asks those vms for
+  `RefreshStorageInfo` and reads them again first, so only one still growing gets here
 * unknown modification time is never old enough
 * a folder with a stray vmx and anything live in it is all-live, the vmx may name the rest
 
@@ -51,7 +52,7 @@ rows are dropped and logged.
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -242,12 +243,23 @@ def stale(site: SiteInventory, tuning: FinOpsTuning) -> dict[str, list[tuple[str
     a powered-off vm doesn't grow, an old layout on it is fine. a datastore with no free
     time has nothing to compare against and is never stale
     """
+    out: dict[str, list[tuple[str, str]]] = {}
+    for uid, vm, why in _stale_rows(site, tuning):
+        out.setdefault(uid, []).append((vm.name, why))
+    return out
+
+
+def stale_vms(site: SiteInventory, tuning: FinOpsTuning) -> set[str]:
+    """morefs of the vms `stale` flags anywhere, the ones worth a storage refresh"""
+    return {vm.uid for _, vm, _ in _stale_rows(site, tuning)}
+
+
+def _stale_rows(site: SiteInventory, tuning: FinOpsTuning) -> Iterator[tuple[str, Vm, str]]:
     limit = float(tuning.onprem_layout_max_lag_minutes)
     by_uid = {ds.uid: ds for ds in site.datastores}
     by_name = {_key(ds.name): ds.uid for ds in site.datastores}
     named = {_norm(f.path) for vm in site.vms() for f in vm.files}
     named |= {_norm(p) for vm in site.vms() for p in vm.device_files}
-    out: dict[str, list[tuple[str, str]]] = {}
     for vm in site.vms():
         if not vm.powered_on:
             continue
@@ -262,8 +274,7 @@ def stale(site: SiteInventory, tuning: FinOpsTuning) -> dict[str, list[tuple[str
                     continue
             why = _drift(vm, ds, site.files.get(uid), named, lag)
             if why:
-                out.setdefault(uid, []).append((vm.name, why))
-    return out
+                yield uid, vm, why
 
 
 def _drift(
@@ -305,8 +316,7 @@ def lag_reason(rows: list[tuple[str, str]]) -> str:
     return (
         "stale vm layout, "
         + "; ".join(parts)
-        + " — refresh the datastore (`vim-cmd hostsvc/datastore/refresh`) "
-        "or wait a few minutes and rerun"
+        + " — it grew past its layout, wait a few minutes and rerun"
     )
 
 

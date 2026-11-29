@@ -116,7 +116,7 @@ class OnPremProvider:
         self._last = (self._clock(), site)
         return site
 
-    def browsed_inventory(self) -> SiteInventory:
+    def browsed_inventory(self, *, layout_lag_minutes: float | None = None) -> SiteInventory:
         """The pass plus the datastore file list, for the waste pass and nobody else.
 
         Its own cache: the hourly cost pass has no use for a browse task per datastore,
@@ -137,6 +137,7 @@ class OnPremProvider:
                 # cns volumes are judged against the clusters' pvs, none attached -> no read
                 cns=bool(self._guests) and not self._cns_off,
                 devices=True,
+                layout_lag_minutes=layout_lag_minutes,
             )
             self._clones_off = self._clones_off or session.clones_failed
             self._cns_off = self._cns_off or session.cns_failed

@@ -385,8 +385,10 @@ class FakeSession:
         clones=False,
         cns=False,
         devices=False,
+        layout_lag_minutes=None,
     ):
         self._windows.append(usage_window_days)
+        self.layout_lag = layout_lag_minutes
         self.devices = devices
         self.clones_asked = clones
         self.cns_asked = cns
@@ -510,6 +512,12 @@ def test_the_cost_pass_never_reads_device_lists():
     provider, _, _ = provider_with(site_inventory())
     provider.inventory()
     assert provider.sessions[-1].devices is False
+
+
+def test_the_gc_pass_hands_the_layout_lag_to_the_session():
+    provider, _, _ = provider_with(site_inventory())
+    provider.browsed_inventory(layout_lag_minutes=10.0)
+    assert provider.sessions[-1].layout_lag == 10.0
 
 
 def test_the_gc_and_peer_passes_read_device_lists():

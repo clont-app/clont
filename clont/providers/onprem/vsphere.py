@@ -19,7 +19,10 @@ a read that needs `Datastore.Browse` on top, and `browse_grants()` asks
 `HasPrivilegeOnEntities` whether that grant is there before the first one. On a vcenter
 `clone_events()` also reads the event log through a history collector
 (`CreateCollectorForEvents` / `RewindCollector` / `ReadNextEvents` / `DestroyCollector`),
-a read under Read-Only too. And `cns()` asks vcenter's cns for its container volumes
+a read under Read-Only too. `refresh_layouts()` calls `RefreshStorageInfo` on the
+running vms whose layout no longer matches the disk: it only restamps vcenter's cached
+`layoutEx` / `summary.storage`, touches no disk, and the Read-Only role is allowed it
+(checked on a live esxi under `clont-ro`). And `cns()` asks vcenter's cns for its container volumes
 (`CnsQueryVolume` on the `/vsanHealth` endpoint, same session cookie), a read that needs
 `Cns.Searchable`. That claim is a test (`tests/test_vsphere_vcsim.py`, against vcsim),
 not a promise in a readme.
@@ -39,6 +42,8 @@ from typing import Any
 
 from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
+from clont.finops.base import FinOpsTuning
+from clont.finops.onprem import gc
 from clont.providers.onprem.inventory import (
     CLONE_EVENTS,
     CloneHistory,
@@ -254,6 +259,7 @@ class VsphereInventory:
         clones: bool = False,
         cns: bool = False,
         devices: bool = False,
+        layout_lag_minutes: float | None = None,
     ) -> SiteInventory:
         """One full pass: clusters, hosts, datastores, vms, and the datacenter they sit in.
 
@@ -264,26 +270,37 @@ class VsphereInventory:
 
         `clones` reads vcenter's clone events for the templates, see `clone_events()`,
         and `cns` its container volumes, see `cns()`. `devices` adds every vm's device
-        backings, for gc.
+        backings, for gc. `layout_lag_minutes` set, after a browse the vms gc would call
+        stale get a storage refresh and are read again, see `refresh_layouts()`.
         """
         vim = self._require_vim()
         compute = self.properties(vim.ComputeResource, COMPUTE_PATHS)
         hosts = self.properties(vim.HostSystem, HOST_PATHS)
         datastores = self.properties(vim.Datastore, DATASTORE_PATHS)
-        vms = self.properties(vim.VirtualMachine, GC_VM_PATHS if devices else VM_PATHS)
+        vm_paths = GC_VM_PATHS if devices else VM_PATHS
+        vms = self.properties(vim.VirtualMachine, vm_paths)
         # only to qualify a pool name: two datacenters may each hold a "prod" cluster
         folders = self.properties(vim.Folder, FOLDER_PATHS)
         datacenters = self.properties(vim.Datacenter, DATACENTER_PATHS)
 
         clusters = {key: props for key, props in compute.items() if key.startswith(CLUSTER_PREFIX)}
         site = build_site(clusters, hosts, datastores, vms, folders | compute, datacenters)
-        if usage_window_days > 0:
-            site.usage.update(usage_rows(site.vms(), self.samples(usage_window_days)))
         if browse:
             try:
                 site = replace(site, files=self.browse(skip=browse_skip))
             except Exception as exc:  # noqa: BLE001 - gc is extra, the pass is not
                 log.warning("%s: datastore browse failed, gc skipped: %s", self.endpoint, exc)
+            else:
+                if layout_lag_minutes is not None and self.refresh_layouts(
+                    site, layout_lag_minutes
+                ):
+                    vms = self.properties(vim.VirtualMachine, vm_paths)
+                    fresh = build_site(
+                        clusters, hosts, datastores, vms, folders | compute, datacenters
+                    )
+                    site = replace(fresh, files=site.files)
+        if usage_window_days > 0:
+            site.usage.update(usage_rows(site.vms(), self.samples(usage_window_days)))
         if clones:
             templates = {vm.uid: vm.name for vm in site.vms() if vm.template}
             if templates:
@@ -463,6 +480,32 @@ class VsphereInventory:
                 ", ".join(sorted(denied)),
             )
         return out
+
+    def refresh_layouts(self, site: SiteInventory, lag_minutes: float) -> int:
+        """Ask every vm gc would call stale for `RefreshStorageInfo`, how many answered.
+
+        esxi stamps a running vm's `layoutEx` at power-on and leaves it, so a thin disk
+        that grew since reads as nobody's blocks. the refresh restamps it, the next
+        property read sees the real files. a vm that refuses is left as it was, gc
+        steps back on its datastores like before
+        """
+        vim = self._require_vim()
+        tuning = replace(FinOpsTuning(), onprem_layout_max_lag_minutes=lag_minutes)
+        wanted = gc.stale_vms(site, tuning)
+        if not wanted:
+            return 0
+        done = 0
+        for vm in self._entities(vim.VirtualMachine):
+            if _moref(vm) not in wanted:
+                continue
+            try:
+                vm.RefreshStorageInfo()
+            except Exception as exc:  # noqa: BLE001 - one vm is not the pass
+                log.warning("%s: storage refresh failed on %s: %s", self.endpoint, vm.name, exc)
+                continue
+            done += 1
+        log.info("%s: refreshed the storage layout of %d/%d vm(s)", self.endpoint, done, len(wanted))
+        return done
 
     def clone_events(self, templates: dict[str, str]) -> CloneHistory | None:
         """When each template (moref -> name) was last cloned, over vcenter's event history.

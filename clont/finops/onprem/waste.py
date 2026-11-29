@@ -213,7 +213,9 @@ class OnPremWasteCollector:
     def _site(self) -> SiteInventory:
         # the browsed pass when the provider has one, gc needs the file list
         ask = getattr(self._provider, "browsed_inventory", None)
-        return ask() if callable(ask) else self._provider.inventory()
+        if not callable(ask):
+            return self._provider.inventory()
+        return ask(layout_lag_minutes=self._tuning.onprem_layout_max_lag_minutes)
 
     def _guests(self) -> list[GuestStorage]:
         """What the clusters on this site hold, or nothing when none is attached.
@@ -953,9 +955,8 @@ def _unaccounted_gib(
     skipped = tuple(sorted(ds.name for ds in site.datastores if ds.uid in left_out - dead))
     if skipped:
         log.warning(
-            "unaccounted storage: %s left out of the gap, a running vm's layout is older "
-            "than the free-space reading — refresh the datastore "
-            "(`vim-cmd hostsvc/datastore/refresh`) or wait a few minutes and rerun",
+            "unaccounted storage: %s left out of the gap, a running vm's layout doesn't "
+            "match the disk — wait a few minutes and rerun",
             _names(skipped),
         )
         if not live:

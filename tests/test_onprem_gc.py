@@ -574,7 +574,7 @@ def test_a_layout_from_before_power_on_is_no_phantom_gap_and_blinds_its_datastor
     assert by_kind(recs, "unaccounted-storage") == []
     assert by_kind(recs, "orphaned-vmdk") == []
     assert any(
-        "san-01 left out of the gap" in r.getMessage() and "hostsvc/datastore/refresh" in r.getMessage()
+        "san-01 left out of the gap" in r.getMessage() and "rerun" in r.getMessage()
         for r in caplog.records
     )
 
@@ -597,6 +597,15 @@ def test_a_disk_bigger_on_disk_than_in_the_layout_is_stale():
     [(vm, why)] = gc.stale(built, FinOpsTuning())[DS]
     assert vm == "app-01" and "app-01-flat.vmdk is 10.0 GiB bigger" in why
     assert gc.sweep(built, FinOpsTuning(), NOW).judged == ()
+
+
+def test_stale_vms_names_the_morefs_worth_a_refresh():
+    grown = [f for f in _live_files() if f.path != "[san-01] app-01/app-01-flat.vmdk"]
+    grown.append(_file("[san-01] app-01/app-01-flat.vmdk", 70))
+    built = replace(site(datastores=_fresh_ds(), vms=_lagging_vms(60)), files={DS: tuple(grown)})
+    assert gc.stale_vms(built, FinOpsTuning()) == {"vim.VirtualMachine:vm-10"}
+    fine = replace(site(datastores=_fresh_ds(), vms=_lagging_vms(60)), files={DS: tuple(_live_files())})
+    assert gc.stale_vms(fine, FinOpsTuning()) == set()
 
 
 def test_a_thin_disk_a_little_past_its_layout_is_not_stale():
