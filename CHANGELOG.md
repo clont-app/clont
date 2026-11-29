@@ -1,5 +1,16 @@
 # changelog
 
+## 0.5.3
+
+### fixes
+
+- vsphere gc no longer steps back on every datastore with a long-running vm. esxi
+  stamps `layoutEx` at power-on and leaves it, so an old layout time alone isn't
+  stale any more: it is checked against the browse (taken before boot, a disk
+  over 1 GiB bigger on disk, an unnamed newer file in the vm's folder)
+- vms that fail that check get one `RefreshStorageInfo` (allowed under Read-Only)
+  and are read again before gc gives up on their datastore
+
 ## 0.5.2
 
 ### fixes
