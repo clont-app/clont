@@ -1,5 +1,11 @@
 # changelog
 
+## 0.5.4
+
+### fixes
+
+- oauthlib 4.0.0 -> 4.0.1 in `uv.lock` (CVE-2026-49272, pulled in by the `k8s` extra)
+
 ## 0.5.3
 
 ### fixes
