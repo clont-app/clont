@@ -41,7 +41,9 @@ where that lives today:
 
 - `clont/agent/runner.py` — the loop: for each provider, run every registered
   collector, push the results through the detectors, hand each event to every
-  channel.
+  channel. `cadence.py` keeps each collector on its own ttl (spend daily,
+  recommendations hourly) and reuses the last result in between, so a 5-minute
+  cycle doesn't mean 5-minute api calls.
 - `clont/core/registry.py` — collectors register themselves by
   `(domain, cloud, service)` and the loop finds them. no hard-coded imports, so a
   new collector is one decorated class (`public_ipv4` was exactly that).
@@ -52,7 +54,9 @@ where that lives today:
   proxmox / libvirt can fill the same dicts later; `k8s/` is nodes, pods, pvcs
   and a usage source (metrics-server or prometheus).
 - `clont/finops/onprem/` — the rate card (`rates.py`, `config.py`), the cost
-  records (`costs.py`) and the waste pass (`waste.py`). **a pool is a cluster**:
+  records (`costs.py`), the waste pass (`waste.py`), datastore gc (`gc.py`,
+  `layoutEx` against the datastore browse) and csi leftovers (`cns.py`).
+  **a pool is a cluster**:
   hardware generations and licensing differ per cluster, and a site average hides
   the comparison the report exists for.
 - `clont/finops/k8s/` — a cluster is a **source**, not a provider. `priced_by`
@@ -65,7 +69,7 @@ where that lives today:
 - `clont/channels/` — delivery, with a per-channel severity gate and repeat
   throttle.
 - `clont/reporting/summary.py` — the ad-hoc read path over one cycle's `Batch`
-  (`clont run --summary`), rendered as text or json. it summarizes what the loop
+  (`clont run --summary`), rendered as text, a shareable report or json. it summarizes what the loop
   already collected; it never collects anything itself.
 
 ## the seam worth protecting

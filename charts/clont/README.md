@@ -123,7 +123,8 @@ nothing then.
   `clont run`'s own log. the container exits on a fatal config error, which the
   restart count shows.
 - **read-only root filesystem**, non-root uid 10001, all capabilities dropped.
-  `/var/lib/clont` and `/tmp` are emptyDirs.
+  `/var/lib/clont` and `/tmp` are emptyDirs; `persistence.enabled` puts
+  `/var/lib/clont` (the alert state) on a pvc so a reschedule doesn't re-alert.
 - out of the box clont makes no billed api call; `finops.allow_cost_explorer`
   and `allow_cloudwatch_metrics` are the two that cost money.
 
@@ -141,4 +142,5 @@ nothing then.
 | `env` / `envFrom` | `[]` | extra env, e.g. a vsphere password |
 | `args` | `["run"]` | the daemon |
 | `resources` | 50m/128Mi, limit 512Mi | |
-| `extraVolumes` / `extraVolumeMounts` | `[]` | e.g. a private ca bundle |
+| `extraVolumes` / `extraVolumeMounts` | `[]` | e.g. a private ca bundle, mounted outside `/etc/clont` |
+| `persistence.enabled` / `.size` / `.storageClass` / `.existingClaim` | `false` / `64Mi` / `""` / `""` | pvc for `/var/lib/clont` |

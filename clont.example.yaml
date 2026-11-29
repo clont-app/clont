@@ -69,6 +69,7 @@ aws:
 #       usage_window_days: 14      # trailing p95 window; 0 = no perf read, all vms billed
 #                                  # at what they reserved and no idle/rightsize advice
 #       browse: true               # datastore gc, needs Datastore.Browse; false = no browse tasks
+#       cns_clusters: {}           # cns cluster id -> `kubernetes:` name, the proof cns-leftover needs
 #       # ca_bundle: /etc/clont/vcenter-ca.pem   # a private ca, instead of turning tls off
 #     rate_card:
 #       power_and_cooling: 3400    # or measured per chassis, later
@@ -155,6 +156,9 @@ finops:
   idle_lookback_days: 14         # trailing window the idle averages span
   idle_rds_max_connections: 1    # avg DB connections below which RDS is idle
   snapshot_max_age_days: 90      # EBS snapshots older than this are "old"
+  ami_unlaunched_days: 120       # no launch this long before an ami can be an orphan
+  ami_min_age_days: 30           # an image younger than this is never an orphan
+  ami_keep: []                   # pinned ami ids; a `clont:keep` tag does the same
 
   # On-prem waste: stopped vms and templates holding disk, hosts in a cluster
   # carrying no load, datastore space no vm accounts for. Priced off the rate
@@ -162,6 +166,7 @@ finops:
   onprem_min_savings_usd: 1          # per finding per month, below it is noise
   onprem_unaccounted_min_gib: 100    # datastore space no vm claims
   onprem_unaccounted_min_pct: 10     # ...and as a share of used space, both must pass
+  onprem_layout_max_lag_minutes: 10  # older running vm layouts get checked against the disk
   onprem_thin_overcommit_ratio: 1.5  # thin promises over capacity before it is a risk
   # idle and rightsizing need the perf pass (inventory.usage_window_days above zero).
   # cpu reuses idle_cpu_pct; a vm has to be quiet on both to count as idle
@@ -200,6 +205,13 @@ finops:
     Environment: [dev, staging, test, qa]
   required_tags: [Owner, Environment]
   showback_unattributed_pct: 20  # WARN when this share of spend carries no value
+
+  # Agent spend: the bill side of an AI agent, read off CUR, never priced per token.
+  agent_tag_keys: []             # tag keys that name an agent; empty = off
+  agent_floor_pct: 40            # WARN when fixed floors eat this share of an agent's spend
+  agent_min_dollars: 1           # below this an agent is noise
+  agent_idle_days: 14            # a floor with no token traffic this long is idle
+  agent_cache_min_share_pct: 10  # cache-read share floor
 
 # Monitoring. Metric-anomaly detection (baseline + deviation) plus Tier-1 default
 # rules: disk-full forecast, low free storage, CPU-credit depletion, swap pressure.

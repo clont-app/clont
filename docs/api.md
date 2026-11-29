@@ -16,6 +16,8 @@ api:
 ```
 
 no `api:` block, no uplink — the agent behaves exactly like the free tier.
+`url` must be `https://`, config load refuses anything else since the key rides
+on every request.
 
 ## why it's two-way
 

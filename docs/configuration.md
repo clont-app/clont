@@ -36,6 +36,8 @@ one env var clont reads is `CLONT_CONFIG`, and it just points at the file.
 - `onprem` (map, default `{}`) — your own sites, keyed by alias.
 - `kubernetes` (map, default `{}`) — clusters to read, keyed by alias.
 - `channels` (object, default log only) — where events go.
+- `api` (object, default `null`) — optional uplink to a clont server, see
+  `api` below.
 
 **`aws.<alias>`** — one entry per account. the alias (`prod`, `staging`, whatever)
 shows up in notifications and event keys, so two accounts never collide. add
@@ -59,8 +61,10 @@ inside one account with tags (`finops.nonprod_tags`), not with aliases.
   an all-upfront commitment isn't a one-day spike), `include_credits` (default
   `true`; `false` gives gross spend, before credits and refunds) and
   `include_tax` (default `true`). cur 2.0 or legacy cur, gzip csv only;
-  setup is in [docs/iam.md](iam.md). without it, and without
-  `finops.allow_cost_explorer`, there's no spend data.
+  setup is in [docs/iam.md](iam.md). optional: left out, clont looks the
+  export up itself at startup (`bcm-data-exports`), so set it only to override.
+  no export found, no `cur`, and no `finops.allow_cost_explorer` means no spend
+  data.
 - `members` (map, default `null`) — payer only: discover the org's accounts with
   `organizations:ListAccounts` and assume `role_name` in each, with optional
   `include` / `exclude` account-id lists. members inherit these regions and get no
@@ -94,9 +98,10 @@ with the rest. it only gives up if *no* account authenticates.
   (cns container cluster id -> `kubernetes:` cluster name, required for
   `cns-leftover`: map an id only if no other cluster runs with it, clont can't
   tell two clusters with one csi `cluster-id` apart). every other `onprem:` site
-  is read as a peer, so a datastore two vcenters share keeps both sides' files
-  live in datastore gc. a site with no `inventory` (or one that didn't come up)
-  is a peer clont can't read, so gc findings say low confidence.
+  is read as a peer, so a datastore two vcenters (or a vcenter and a standalone
+  esxi host) share keeps both sides' files live in datastore gc. a site with no
+  `inventory` (or one that didn't come up) is a peer clont can't read, so gc
+  findings say low confidence.
   leaving `inventory` out is fine: the site is priced and idle, which is the
   normal state while the read-only account is still being granted.
 
@@ -152,16 +157,21 @@ with the rest. it only gives up if *no* account authenticates.
   elasticache / dynamodb and s3 cold data. elasticache and dynamodb have no
   compute optimizer answer at all, so they need this. billed: `GetMetricData` is
   $0.01 per thousand *metrics*, one per resource, refreshed once a day, so the
-  bill grows with your fleet (~300 resources ≈ $0.09/mo). the next three settings only apply to these detectors.
-  it also turns on idle elasticache (no get/set commands) and idle dynamodb (no
-  consumed reads or writes) — compute optimizer covers neither, so they have no
-  free path.
+  bill grows with your fleet (~300 resources ≈ $0.09/mo). on aws the next three
+  settings only apply to these detectors.
 - `idle_cpu_pct` (float, default `5`) — average cpu % below which ec2/rds counts
-  as idle.
+  as idle. on-prem `idle-vm` reuses it too.
 - `idle_lookback_days` (int, default `14`) — window the idle averages are taken over.
 - `idle_rds_max_connections` (float, default `1`) — average connections below
   which an rds instance counts as idle.
 - `snapshot_max_age_days` (int, default `90`) — snapshots older than this are "old".
+- `ami_unlaunched_days` (int, default `120`, min `1`) — an ami nothing points at
+  and nobody launched this long can be an orphan. generous on purpose, it stands
+  in for quarterly batch and fleets scaled to zero.
+- `ami_min_age_days` (int, default `30`) — an ami younger than this is never an
+  orphan.
+- `ami_keep` (list of ami ids, default `[]`) — never an orphan, same as a
+  `clont:keep` tag on the ami.
 - `s3_multipart_min_age_days` (int, default `7`) — incomplete multipart uploads
   older than this count as abandoned.
 - `s3_cold_min_gb` (float, default `100`) — don't suggest a storage-class
@@ -180,6 +190,19 @@ with the rest. it only gives up if *no* account authenticates.
 - `transfer_spend_pct` (float, default `15`) — warn when data transfer takes this
   share of an account's spend. 5-15% is normal, past that it's a finding.
 
+agent spend (off the cur, never priced per token):
+
+- `agent_tag_keys` (list of str, default `[]`) — tag keys that name an agent.
+  empty turns agent spend off.
+- `agent_floor_pct` (float, default `40`, 0-100) — `warn` when fixed floors
+  (collections, endpoints, provisioned throughput) eat this share of an agent's
+  bill.
+- `agent_min_dollars` (float, default `1`) — an agent spending less is noise.
+- `agent_idle_days` (int, default `14`, above `0`) — a floor billing this long
+  with no token traffic is an `idle-agent`.
+- `agent_cache_min_share_pct` (float, default `10`, 0-100) — input-side token
+  spend served from cache below this share is a finding.
+
 own iron:
 
 - `onprem_min_savings_usd` (float, default `1`) — per finding per month, below it
@@ -195,8 +218,8 @@ own iron:
   capacity before it's a risk line.
 - `onprem_idle_ram_pct` (float, default `20`) — p95 ram below which a running vm
   is idle. cpu reuses `idle_cpu_pct`, and a vm has to be quiet on both.
-- `onprem_rightsize_target_pct` (float, default `70`) — headroom left over the
-  p95 when shrinking. a vm already near that target yields nothing and emits no
+- `onprem_rightsize_target_pct` (float, default `70`, above `0`, max `100`) —
+  headroom left over the p95 when shrinking. a vm already near that target yields nothing and emits no
   finding.
 - `onprem_snapshot_max_days` (float, default `3`) — a vm snapshot older than this
   is `old-vm-snapshot`. vmware's own advice is 72h. `0` flags every snapshot.
@@ -263,3 +286,12 @@ kubernetes:
 each condition was sent, so a restart doesn't re-alert every open one. unset keeps
 it in memory. the helm chart sets `/var/lib/clont/alert-state.json`; turn on
 `persistence.enabled` to keep it across pod reschedules too.
+
+**`api`** — optional, leave it out to stay fully local. each cycle ships the
+batch to a clont server and dispatches the events it sends back through the
+channels above. wire format in [docs/api.md](api.md).
+
+- `url` (str, **required**) — must be `https://`, the key rides along as a bearer
+  token.
+- `api_key` (str, **required**).
+- `timeout_seconds` (float, default `10`).

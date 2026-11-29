@@ -26,7 +26,9 @@ per-cycle checks, each tagged with the account alias and region it came from:
   - **disk filling up** — a trend line over rds free storage / redshift disk used,
     warns if it's going to hit the wall in the next n days.
   - **low free storage** (rds, under 10%) and **high disk used** (redshift, over 90%).
-  - **cpu credits running out** on burstable ec2 / rds.
+  - **cpu credits running out** on burstable ec2 / rds. unlimited mode is
+    skipped (ec2 t3/t4g set unlimited, every rds db.t3/db.t4g): a zero balance
+    there never throttles.
   - **swap pressure** on elasticache.
 
   heads up: "disk full" only covers what aws exposes itself (rds, redshift).
@@ -36,8 +38,8 @@ per-cycle checks, each tagged with the account alias and region it came from:
 ## spend
 
 daily account spend comes from the **cost and usage report** your account already
-writes to s3. that's free — cost explorer charges $0.01 a request and the agent
-would hit it every cycle.
+writes to s3. that's free — cost explorer charges $0.01 a request, so it's
+opt-in (`finops.allow_cost_explorer`).
 
 you get a daily spend digest (`info`) plus a spike alert (`warn`) when a service
 jumps past its baseline by more than you allow. the baseline is the median of
@@ -135,8 +137,11 @@ the same event pipeline:
   gateway endpoint pays per gigabyte for traffic the endpoint carries for
   nothing. the classic transfer finding, and two free describes to catch.
 
-- **own iron and kubernetes** — another 8 kinds of waste on your own hardware and
-  7 that only a cluster can see. both have their own sections below.
+- **agent spend** — what an ai agent costs all in, read off the cur and never
+  priced per token. see [agent spend](#agent-spend) below.
+
+- **own iron and kubernetes** — another 15 kinds of finding on your own hardware
+  and 7 that only a cluster can see. both have their own sections below.
 
 thresholds, the non-prod tag convention and the required-tag list are all
 configurable under `finops.*`.
@@ -177,6 +182,32 @@ each one is its own event, so two secondaries on one interface don't collapse
 into a single alert.
 
 the extra iam you need is one action: `ec2:DescribeNetworkInterfaces`.
+
+## agent spend
+
+off until `finops.agent_tag_keys` names the tag that says which agent a row
+belongs to. needs a cur, every number is a bill line. each cur row lands in a
+bucket by its usage type: tokens in / out, cache read / write, **floor** (an
+opensearch collection, an endpoint, provisioned throughput, nat hours — runs
+whether anyone calls it or not), plumbing (lambda, step functions, logs, data
+processing) and index (indexing ocus, index storage). bedrock,
+sagemaker, opensearch and kendra rows always count; the shared services only
+when the row carries an agent tag.
+
+- **per-agent report** — one event per agent and account with the split and the
+  floor as a monthly run-rate. `warn` once the floor is `agent_floor_pct` (40) of
+  the bill, `info` below. under `agent_min_dollars` (1) it's skipped. agent spend
+  with no tag is its own `(unattributed)` line, never spread over the others.
+- **uncached input** — input tokens worth at least `agent_min_dollars` with under
+  `agent_cache_min_share_pct` (10) of input-side spend served from cache: the
+  same context resent on every call.
+- **`idle-agent`** — a floor billed on the first and last day of the last
+  `agent_idle_days` (14) with no token row in between. the saving is its own
+  floor run-rate, so it's exact. an agent tagged non-prod (`nonprod_tags`) gets
+  off-hours advice instead, and unattributed spend is never called idle.
+
+with agents around (an agent tag, a bedrock agent, an opensearch serverless
+collection) and no cur found, startup says so instead of reporting nothing.
 
 ## own iron (vmware, for now)
 
@@ -239,14 +270,25 @@ names vms clont's login can't read (a folder outside the role), vsan / vvol,
 paths are all live. so is any file a vm's device backs onto (a mounted iso, a
 disk the layout skipped), and its folder.
 
+a real vcenter drops a vm the login can't read from every list, so on a vcenter
+clont also sums the datastore's `summary.uncommitted` against what the visible
+vms claim there: a gap over 1 GiB is thin space of hidden vms, and that
+datastore is all-live with the reason in the summary. a standalone esxi host
+gets no such check, its total counts loose files too. **known limit:** a
+thick-provisioned hidden vm has nothing uncommitted, so this check can't see
+it. only the age gate (`onprem_gc_min_age_days`) and `onprem_gc_keep` stand
+between its files and an `orphaned-vmdk` / `unregistered-vm`, so give the
+login read on every folder before acting on gc.
+
 a vcenter only lists its own hosts as a datastore's mounts, so a second vcenter
 on the same array is invisible from here. configure it as another `onprem:`
 site and its vms keep their files live on the shared array (matched by
-datastore url, the names may differ). what gc still can't rule out — vms on a
-host the login can't read, a peer site that didn't answer, an unregistered vmx
-that could name a loose disk — is spelled out in the finding as `low
-confidence: …`. whatever gc lists comes off `unaccounted-storage`, so a GiB
-is never priced twice, and if gc ever lists more than the gap on a datastore its
+datastore url, the names may differ; a standalone esxi peer matches too, its
+`/vmfs/volumes/<id>` against vcenter's `ds:///vmfs/volumes/<id>/`). what gc
+still can't rule out — vms on a host the login can't read, a peer site that
+didn't answer, an unregistered vmx that could name a loose disk — is spelled
+out in the finding as `low confidence: …`. whatever gc lists comes off
+`unaccounted-storage`, so a GiB is never priced twice, and if gc ever lists more than the gap on a datastore its
 rows are dropped as a clont bug. a running vm's layout can fall behind what it
 holds, and then its new blocks would read as space nobody holds. the layout time
 alone can't tell: esxi stamps it at power-on and leaves it there. so a layout

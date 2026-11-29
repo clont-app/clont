@@ -211,7 +211,7 @@ your aws access before any deploy.
 ```sh
 python3 -m venv ~/clont-venv
 ~/clont-venv/bin/pip install clont
-~/clont-venv/bin/clont --version
+~/clont-venv/bin/clont --help
 ```
 
 the rest of this page writes `clont` — use `~/clont-venv/bin/clont`, or activate
@@ -252,7 +252,7 @@ CLONT_CONFIG=./clont.yaml clont run --once --summary -
 one cycle, a summary to the screen, then it exits. you should see something like:
 
 ```
-clont scan summary (2026-11-09T10:21:04+00:00, clont 0.5.5)
+clont scan summary (2026-11-09T10:21:04+00:00, clont 0.5.6)
 accounts:   prod
 duration:   38.2s
 
@@ -318,7 +318,7 @@ pick one.
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.5.5
+  ghcr.io/clont-app/clont:0.5.6
 docker logs -f clont
 ```
 
@@ -356,8 +356,8 @@ no rush, the defaults work. in rough order of value:
 - **`finops.budgets`** — monthly ceilings per account or per service. no budget,
   no budget alerts (you still get the month-end forecast).
 - **`finops.spend_spike_pct`** (50) and **`spend_min_dollars`** (1) — how loud
-  spike alerts are. the baseline is the same weekday a week ago, so mondays
-  aren't spikes.
+  spike alerts are. the baseline is the median of past same weekdays (a plain
+  average until there are two of them), so mondays aren't spikes.
 - **`finops.required_tags` / `nonprod_tags`** — empty by default, which switches
   off tag hygiene and showback. fill them once your tags are real.
 - **`monitoring.metrics.enabled`** and **`finops.allow_cloudwatch_metrics`** —

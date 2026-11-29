@@ -16,7 +16,7 @@ collect (read-only) ──► detect ──► events ──► send to channels
 3. **dispatch.** hand every event to every channel. each channel decides for
    itself with two knobs:
    - **`min_severity`** — ignore anything below this.
-   - **`repeat_after`** — after firing for a key, stay quiet this long. `none`
+   - **`repeat_hours`** — after firing for a key, stay quiet this long. unset
      means fire once and never again.
 
 ## when a channel actually fires
@@ -38,6 +38,10 @@ t=0h05  still open → log –  slack –  telegram –     (everyone's in their
 t=3h    still open → log ✓  slack –  telegram –     (log window elapsed)
 t=24h   still open → log ✓  slack ✓  telegram –     (slack nags again)
 ```
+
+last-sent times live in memory, so a restart starts every window over and
+re-alerts whatever is still open. set `channels.state_file` to a writable path
+and they survive it (the helm chart points it at `/var/lib/clont/alert-state.json`).
 
 channels live outside the clouds they report on and use their own credentials,
 kept away from the read-only cloud role.

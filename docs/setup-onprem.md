@@ -40,7 +40,7 @@ the vcenter access before any deploy.
 ```sh
 python3 -m venv ~/clont-venv
 ~/clont-venv/bin/pip install 'clont[vsphere,k8s]'
-~/clont-venv/bin/clont --version
+~/clont-venv/bin/clont --help
 ```
 
 note the `[vsphere,k8s]` — a plain `pip install clont` is aws-only and will fail
@@ -76,7 +76,14 @@ waste pass lists every `.vmdk` / `.vmx` and says which ones nothing owns:
    root, propagated). a standalone esxi: host client → host → permissions
 
 the browse is `SearchDatastoreSubFolders_Task` — a task, but it only reads.
-clont starts no other task and changes nothing.
+clont starts no other task and changes nothing. the one non-describe call is
+`RefreshStorageInfo` on a running vm whose layout lags the disk: it restamps
+vcenter's cached layout, Read-Only allows it, no disk is touched.
+
+a datastore another `onprem:` site also mounts — a second vcenter, or a
+standalone esxi host next to its vcenter — is judged against both sites' vms, so
+give each one its own `inventory:` block. a peer that can't be read (or has no
+`inventory:`) makes the findings `low confidence`.
 
 | | with the grant | without |
 |---|---|---|
@@ -212,7 +219,7 @@ CLONT_CONFIG=./clont.yaml clont run --once --summary -
 one cycle, a summary to the screen, then it exits:
 
 ```
-clont scan summary (2026-11-09T10:21:04+00:00, clont 0.5.5)
+clont scan summary (2026-11-09T10:21:04+00:00, clont 0.5.6)
 accounts:   dc1
 duration:   22.7s
 
@@ -244,7 +251,7 @@ read it in this order:
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e DC1_VSPHERE_PASSWORD='...' \
-  ghcr.io/clont-app/clont:0.5.5
+  ghcr.io/clont-app/clont:0.5.6
 docker logs -f clont
 ```
 
@@ -333,6 +340,7 @@ chart, another namespace, one config each.
 | storage counted twice | pvs/pvcs missing from the rbac — a cluster's own volumes are what nets off the site's storage gap |
 | `no Datastore.Browse` warning | expected under plain Read-Only — gc is off, snapshots still work. grant it as in step 2 for the file list |
 | no `orphaned-vmdk` on a shared san | on purpose: a datastore mounted by a host clont can't see may carry another vcenter's disks, so all of it counts as live |
+| a datastore skipped, "hidden from this login" | the account can't see every vm with disks there (vcenter: thin space over 1 GiB nobody visible claims). grant Read-Only at the root, propagated |
 | `templates get no clone verdict` warning | the event log couldn't be read (or holds over 50k clone events) — `template-disk` still shows, just without "last cloned" / "never cloned" |
 | a datastore skipped with `no layoutEx for <vm>` | that vm's host answered without its file layout (often disconnected), so any file there may be its. fix the host, the next run judges it |
 | pod restarting right after start | a config error, fatal on purpose — the log names the key |

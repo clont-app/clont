@@ -447,7 +447,7 @@ stuff that will bite you:
 - **the report is rewritten a few times a day**, so it's re-read at most every
   `refresh_minutes` (default 60), not every cycle.
 - **a brand new report can take 24h to appear.** until then spend is empty and
-  preflight says so.
+  the startup log says so.
 - without `cur` and without `finops.allow_cost_explorer: true` there's no spend
   data at all — recommendations and health still work fine.
 
@@ -558,17 +558,30 @@ sts:AssumeRoleWithWebIdentity` before clont gets to any account.
 
 ## checking access
 
-`AWSProvider.preflight()` probes the read-only calls above and hands back the
-ones that came home `AccessDenied`, so you can find a missing permission without
-running a whole cycle. (cli wiring for it is still pending.)
+`AWSProvider.preflight()` probes the grants an existing role is most likely
+missing — `ec2:DescribeRegions`, `savingsplans:DescribeSavingsPlans`, compute
+optimizer enrollment plus its lambda and rds recs, the three ami gc describes,
+and `s3:GetObject` on the cur manifest when a `cur:` block is set — and hands
+back the ones that came home `AccessDenied`. it is not the whole policy: any
+other missing grant shows up in the `errors:` block of `clont run --summary -`.
+(cli wiring for preflight is still pending.)
 
 ## own iron: a vsphere read-only account
 
 no custom role. make an account (`clont-ro@vsphere.local`, or an ad user), give
 it the built-in **Read-Only** role at the **vcenter root**, propagating to
 children. that's it — the whole pass is `CreateContainerView` /
-`RetrieveProperties` / `DestroyView` plus the perf query, which is exactly what
-Read-Only allows. a standalone esxi host works the same way.
+`RetrieveProperties` / `DestroyView` plus the perf query, the event log on a
+vcenter (`CreateCollectorForEvents` / `ReadNextEvents`, for `template-disk`) and
+`RefreshStorageInfo` on a running vm whose cached layout lags the disk (it only
+restamps vcenter's cache), which is exactly what Read-Only allows. a standalone
+esxi host works the same way.
+
+why the root: a vm the login can't see is gone from every list, so its disks look
+like nobody's. on a vcenter clont sums each datastore's thin `uncommitted` space
+against the vms it can see, and a gap over 1 GiB makes that datastore all-live
+with a "hidden from this login" reason — no gc there. a thick hidden vm leaves no
+such gap, so a narrower grant is a real risk, not just a quieter report.
 
 what it reads: compute resources (clusters and standalone hosts), hosts,
 datastores, vms, folders and datacenters — one property call per type, so 500 vms
@@ -631,8 +644,8 @@ pods** are needed to price a cluster; each of the rest buys one more report:
 
 | resource | what you lose without it |
 |---|---|
-| namespaces | the abandoned-namespace finding |
-| pvcs / pvs | unmounted claims and released volumes — and the site's storage gap gets counted twice |
+| namespaces | showback by namespace label (e.g. `team`); the table still groups by name |
+| pvcs / pvs | unmounted claims, abandoned namespaces and released volumes — and the site's storage gap gets counted twice |
 | `pods.metrics.k8s.io` | all sizing advice (or use `usage: prometheus` instead) |
 
 with `usage: prometheus` clont queries `prometheus_url` directly over http

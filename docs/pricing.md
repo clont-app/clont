@@ -1,8 +1,12 @@
 # where the dollar figures come from
 
-everything comes out of `clont/finops/aws/prices.json` — public on-demand list
-prices, generated offline from the aws price list bulk api. nothing is fetched at
-runtime and no iam grant is involved.
+every aws estimate comes out of `clont/finops/aws/prices.json` — public on-demand
+list prices, generated offline from the aws price list bulk api. nothing is
+fetched at runtime and no iam grant is involved.
+
+not every figure is an estimate: spend, showback, data transfer and agent spend
+are read off the bill (the cur, or cost explorer if you opted in), and compute optimizer findings carry aws's
+own savings figure.
 
 instance rates are per *type*, per region, as aws publishes them — ~1400 types
 including `.metal`. ebs carries the provisioned iops and gp3 throughput skus too,

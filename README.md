@@ -23,7 +23,7 @@ one scan of a sample account (`clont run --summary report.txt`):
     $5,932.08 / year
 
   15 finding(s) across 2 account(s): prod, staging
-  scanned 2026-11-11 09:30 UTC  |  clont 0.5.5  |  6.412s
+  scanned 2026-11-11 09:30 UTC  |  clont 0.5.6  |  6.412s
 
 --------------------------------------------------------------------
  WHERE THE MONEY GOES
@@ -75,7 +75,10 @@ no bucket, no aws role. instead:
    licenses). there is no invoice on-prem, so this is the one thing you write
    yourself; estimates are fine.
 3. **network** — the box or pod running clont must reach vcenter on 443.
-4. optional, kubernetes on that iron: a kubeconfig or in-cluster access with
+4. optional: `Datastore.Browse` on top of Read-Only turns on datastore gc
+   (orphaned disks, unregistered vms). without it clont warns once per run
+   and the gap stays one `unaccounted-storage` number.
+5. optional, kubernetes on that iron: a kubeconfig or in-cluster access with
    [get/list on six resources](docs/iam.md#kubernetes-get--list-nothing-else)
    (the helm chart creates that rbac for you).
 
@@ -112,7 +115,7 @@ for any linux box. the image reads `/etc/clont/clont.yaml`:
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.5.5
+  ghcr.io/clont-app/clont:0.5.6
 docker logs -f clont
 ```
 
@@ -148,9 +151,10 @@ on eks give the pod an irsa role instead of keys. all chart values are in
 - **public ipv4** — every address counted ($3.65/month each since 2024), the
   unattached and secondary ones flagged.
 - **own iron** — vmware priced off a rate card you write: idle and stopped vms,
-  zombie hosts, storage nobody claims.
-- **kubernetes** — namespace showback on priced nodes, oversized node pools,
-  unmounted pvcs.
+  zombie hosts, old snapshots, storage nobody claims — down to the orphaned
+  disk or unregistered vm when the role can browse datastores.
+- **kubernetes** — namespace showback on priced nodes, workload rightsizing,
+  oversized node pools, unmounted pvcs.
 
 how each one works: [docs/findings.md](docs/findings.md).
 
@@ -166,14 +170,16 @@ how each one works: [docs/findings.md](docs/findings.md).
   `kubernetes.<cluster>` are keyed the same way as accounts, and the alias flows
   into every event key, so nothing collides.
 - **read-only by construction** — every call is a `Describe*` / `Get*` (on
-  vmware the built-in Read-Only role, on k8s `get`/`list`). see
+  vmware the built-in Read-Only role, plus `Datastore.Browse` if you want
+  datastore gc, on k8s `get`/`list`). see
   [docs/iam.md](docs/iam.md), which also lists the two billed calls and what
   each costs: `cloudwatch:GetMetricData` (in the policy, on in the example
   config, cents a month) and `ce:GetCostAndUsage` (left out on purpose). with the
   code defaults clont makes **no billed api call at all**.
 - **credentials refresh themselves** — the agent survives expiry without a restart.
 - **channels** — log (always on) plus slack, discord and telegram, each with its
-  own severity floor and repeat throttle.
+  own severity floor and repeat throttle. set `channels.state_file` and a
+  restart doesn't re-alert everything still open.
 - **api uplink** (optional, paid) — add an `api:` block and each cycle ships its
   batch to your clont server and dispatches whatever events come back. two-way on
   purpose: your channel tokens never leave the agent. leave the block out and

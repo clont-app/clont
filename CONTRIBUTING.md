@@ -3,7 +3,7 @@
 issues and prs are welcome.
 
 ```sh
-uv venv --python 3.14 && uv pip install -e '.[dev]'
+uv sync --python 3.14       # dev is a dependency group, not an extra
 .venv/bin/python -m pytest -q
 helm lint charts/clont      # if you touched the chart
 ```
