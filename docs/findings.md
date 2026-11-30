@@ -162,8 +162,10 @@ have no interface. two free describes per region — no cost explorer, no
 cloudwatch, no price lookup at runtime. **running this collector costs you $0.**
 
 **what it reports.** a daily cost record per region with how many addresses you
-have and what they're costing, stamped per-day like every other spend source so
-it lands in the daily digest and the spike detector sees it properly. addresses
+have and what they're costing, stamped per-day. it goes into the report and the
+api uplink, but **not** into the spend digest, forecast or budgets: it's a count
+times a list price, not a bill, and with no cur it would pass for real spend.
+the cur already carries the billed ipv4 line anyway. addresses
 are deduped by ip (an attached elastic ip shows up in both calls) and byoip
 addresses are dropped, since aws doesn't charge you for those.
 

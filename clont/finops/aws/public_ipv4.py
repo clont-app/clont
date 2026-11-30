@@ -40,6 +40,8 @@ class PublicIPv4Collector:
     service = _SERVICE
     collect_every_seconds = 3600
     recommend_every_seconds = 86400
+    # a count times a list price, not a bill: kept off the spend digest and forecast
+    estimate = True
 
     def __init__(self, provider: Provider, tuning=None) -> None:
         self._provider = provider

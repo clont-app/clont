@@ -252,6 +252,9 @@ class Agent:
                 records = self._due.last(cost_key)
             if records is not None:
                 batch.costs.extend(records)
+            # an estimate alone would read as real spend, and with a cur its
+            # digest would clobber the real one (same event key)
+            if records is not None and not getattr(cls, "estimate", False):
                 for detector in self._finops_cost_detectors:
                     batch.events.extend(detector.detect(records))
             rec_key = (provider.alias, cls.__name__, "recommendations")

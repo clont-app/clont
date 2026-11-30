@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import typer
 
+from clont import __version__
 from clont.cli import config as config_cmd
 from clont.cli.run import run as run_cmd
 
@@ -20,6 +21,23 @@ app = typer.Typer(
     help="Multi-cloud monitoring & FinOps agent (read-only daemon).",
     no_args_is_help=True,
 )
+
+
+
+def _version(value: bool) -> None:
+    if value:
+        typer.echo(f"clont {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    version: bool = typer.Option(
+        False, "--version", callback=_version, is_eager=True, help="print the version and exit"
+    ),
+) -> None:
+    pass
+
 
 # The agent loop is the primary entry point (container ENTRYPOINT: `clont run`).
 app.command(name="run")(run_cmd)

@@ -32,6 +32,8 @@ one env var clont reads is `CLONT_CONFIG`, and it just points at the file.
 - `log_level` (enum, default `info`) — the daemon's own log volume:
   `debug` / `info` / `warning` / `error` / `critical`. not the same as
   `channels.log.min_severity`, which decides which *events* get logged.
+  `debug` opens clont's own loggers only; boto/urllib3 stay at `info`, since
+  at debug they print signed headers and live sts credentials.
 - `aws` (map, default `{}`) — accounts to watch, keyed by alias.
 - `onprem` (map, default `{}`) — your own sites, keyed by alias.
 - `kubernetes` (map, default `{}`) — clusters to read, keyed by alias.

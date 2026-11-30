@@ -1,5 +1,18 @@
 # changelog
 
+## 0.5.7
+
+### fixes
+
+- `log_level: debug` no longer writes aws credentials to the log: boto3,
+  botocore, urllib3 and s3transfer stay at `info`. before, botocore printed the
+  sts session token on every request and the assumed-role secret key once per run
+- the public ipv4 estimate no longer makes a spend digest, forecast or budget on
+  its own. with no cur and no cost explorer you got "daily spend 0.48 usd" and a
+  month-end forecast built only from the address count; with a cur its digest
+  shared the real digest's event key and could replace it
+- `clont --version`
+
 ## 0.5.6
 
 ### docs

@@ -25,11 +25,18 @@ def configure(level: int = logging.INFO) -> None:
         level=level,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
+    set_level(level)
+
+
+# sdk loggers dump signed headers and sts responses at debug, i.e. live creds
+_QUIET = ("botocore", "boto3", "urllib3", "s3transfer")
 
 
 def set_level(level: int) -> None:
     """Adjust verbosity after `configure()` (e.g. once config is loaded)."""
     logging.getLogger().setLevel(level)
+    for name in _QUIET:
+        logging.getLogger(name).setLevel(max(level, logging.INFO))
 
 
 def get_logger(name: str) -> logging.Logger:
