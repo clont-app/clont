@@ -7,6 +7,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from clont import __version__
+
+# discord's cloudflare 403s python's default "Python-urllib/x.y" agent (error 1010)
+USER_AGENT = f"clont/{__version__}"
+
 _MAX_RESPONSE_BYTES = 5_000_000  # cap the reply we'll parse, so a runaway server can't OOM us
 
 
@@ -16,7 +21,7 @@ def post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> int:
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (trusted webhook URL)
@@ -42,7 +47,7 @@ def post_json_recv(
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json", **(headers or {})},
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
         method="POST",
     )
     try:

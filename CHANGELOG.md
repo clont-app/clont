@@ -1,5 +1,13 @@
 # changelog
 
+## 0.5.8
+
+### fixes
+
+- discord alerts work again: webhook posts now send a `clont/<version>`
+  user-agent. discord's cloudflare blocked python's default one with
+  `403 forbidden` (error 1010), so every discord send failed
+
 ## 0.5.7
 
 ### fixes

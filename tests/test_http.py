@@ -61,3 +61,17 @@ def test_non_2xx_is_sanitized_and_url_never_leaks(monkeypatch):
         _http.post_json_recv(secret_url, {})
     assert "500" in str(ei.value)
     assert "secret.example.com" not in str(ei.value)
+
+
+@pytest.mark.parametrize("call", ["post_json", "post_json_recv"])
+def test_sends_clont_user_agent(monkeypatch, call):
+    seen = {}
+
+    def grab(req, timeout=None):
+        seen["ua"] = req.get_header("User-agent")
+        return _FakeResp(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", grab)
+    getattr(_http, call)("https://x", {})
+    assert seen["ua"] == _http.USER_AGENT
+    assert seen["ua"].startswith("clont/")
