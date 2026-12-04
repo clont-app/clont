@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "clont"
 dynamic = ["version"]
-description = "A long-running, strictly read-only monitoring and FinOps agent for the cloud"
+description = "Read-only monitoring and FinOps agent for AWS, VMware and Kubernetes: finds broken things and wasted money, pings Slack, Discord or Telegram"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["monitoring", "observability", "agent", "infrastructure"]
+keywords = ["finops", "cloud-cost", "cost-optimization", "aws", "vmware", "kubernetes", "monitoring", "observability"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

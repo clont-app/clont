@@ -211,6 +211,14 @@ rbac it needs is `get`/`list` on six resources:
 
 ## 6. check it works, before deploying anything
 
+first make sure the file parses, no api calls:
+
+```sh
+clont config check -c ./clont.yaml
+```
+
+then one real cycle:
+
 ```sh
 export DC1_VSPHERE_PASSWORD='...'
 CLONT_CONFIG=./clont.yaml clont run --once --summary -

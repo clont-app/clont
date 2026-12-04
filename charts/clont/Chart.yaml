@@ -1,6 +1,6 @@
 apiVersion: v2
 name: clont
-description: Read-only multi-cloud monitoring & FinOps agent
+description: Read-only monitoring and FinOps agent for AWS, VMware and Kubernetes
 type: application
 # chart version tracks the agent release; appVersion is the image tag
 version: 0.5.8
@@ -13,6 +13,7 @@ keywords:
   - monitoring
   - aws
   - vmware
+  - kubernetes
   - cost
 maintainers:
   - name: clont-app

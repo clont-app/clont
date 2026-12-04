@@ -244,6 +244,15 @@ every key there is is listed in
 
 ## 5. check it works, before deploying anything
 
+first make sure the file parses, no api calls:
+
+```sh
+clont config check -c ./clont.yaml
+# OK: 1 AWS account(s) [prod]; channels: log; interval=300s; log_level=info
+```
+
+then one real cycle:
+
 ```sh
 export AWS_PROFILE=...     # whatever gets you into aws from your laptop
 CLONT_CONFIG=./clont.yaml clont run --once --summary -
