@@ -1,5 +1,16 @@
 # changelog
 
+## 0.5.9
+
+### docs
+
+- readme, setup guides, chart and pypi descriptions refreshed to match the
+  features: aws (incl. ai agent spend), vmware and kubernetes, alerts to slack,
+  discord or telegram
+- setup guides start with `clont config check`, a parse-only check before
+  the first real cycle
+- pypi keywords: finops, cloud-cost, cost-optimization, aws, vmware, kubernetes
+
 ## 0.5.8
 
 ### fixes
