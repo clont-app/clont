@@ -3,6 +3,8 @@
 [![ci](https://github.com/clont-app/clont/actions/workflows/ci.yml/badge.svg)](https://github.com/clont-app/clont/actions/workflows/ci.yml)
 [![pypi](https://img.shields.io/pypi/v/clont)](https://pypi.org/project/clont/)
 
+![clont scanning a sample aws account](docs/img/demo.gif)
+
 a long-running, **read-only** agent that watches your cloud for broken things and
 wasted money.
 
