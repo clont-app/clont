@@ -18,6 +18,8 @@ from typing import Protocol, runtime_checkable
 from clont.channels.state import SentStore
 from clont.events.models import Event, EventSeverity, severity_rank
 
+HEARTBEAT_DOMAIN = "heartbeat"
+
 
 @runtime_checkable
 class Channel(Protocol):
@@ -49,10 +51,12 @@ class AbstractChannel(ABC):
 
         Returns True if it was actually delivered.
         """
-        if severity_rank(event.severity) < severity_rank(self.min_severity):
-            return False
-        if not self._should_send(event.key):
-            return False
+        # the heartbeat keeps its own cadence and is info on purpose, so it skips both gates
+        if event.domain != HEARTBEAT_DOMAIN:
+            if severity_rank(event.severity) < severity_rank(self.min_severity):
+                return False
+            if not self._should_send(event.key):
+                return False
         self._deliver(event)
         now = datetime.now(UTC)
         self._last_sent[event.key] = now

@@ -7,6 +7,7 @@ from collections.abc import Callable
 import clont.finops.aws
 import clont.monitoring.aws
 from clont import channels
+from clont.agent.heartbeat import Heartbeat
 from clont.agent.runner import Agent
 from clont.api.uplink import ApiUplink
 from clont.core.config import AWSConfig, Config, MetricsConfig
@@ -360,4 +361,9 @@ def build_agent(config: Config) -> Agent:
         recommend_interval_seconds=config.finops.recommend_interval_seconds,
         uplink=uplink,
         notices=notices,
+        heartbeat=(
+            Heartbeat(config.heartbeat.every_hours, config.heartbeat.ping_url)
+            if config.heartbeat.every_hours or config.heartbeat.ping_url
+            else None
+        ),
     )

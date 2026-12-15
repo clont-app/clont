@@ -289,6 +289,17 @@ each condition was sent, so a restart doesn't re-alert every open one. unset kee
 it in memory. the helm chart sets `/var/lib/clont/alert-state.json`; turn on
 `persistence.enabled` to keep it across pod reschedules too.
 
+**`heartbeat`** — clont's own pulse, off unless set. only the daemon beats,
+`clont run --once` does not.
+
+- `every_hours` (float, default `null`) — posts "clont alive" with the cycles run,
+  failed cycles and failing collectors since the last one, to every channel. it
+  skips `min_severity` and `repeat_hours`, the cadence is this number. the first
+  one goes out at start, so a restart shows up too.
+- `ping_url` (str, default `null`) — `https://` only, hit after every good cycle.
+  point it at a healthchecks.io style check: if clont dies, the pings stop and
+  that service alerts you. a failed cycle does not ping.
+
 **`api`** — optional, leave it out to stay fully local. each cycle ships the
 batch to a clont server and dispatches the events it sends back through the
 channels above. wire format in [docs/api.md](api.md).

@@ -12,6 +12,7 @@ from clont.agent.cadence import (
     Due,
     ttl_for,
 )
+from clont.agent.heartbeat import Heartbeat
 from clont.api.uplink import ApiUplink, Batch
 from clont.channels.base import Channel
 from clont.core import registry
@@ -109,8 +110,11 @@ class Agent:
         clock: Callable[[], float] = time.monotonic,
         uplink: ApiUplink | None = None,
         notices: list[Event] | None = None,
+        heartbeat: Heartbeat | None = None,
     ) -> None:
         self._providers = providers
+        # only the daemon loop beats, a one-off scan is not a sign of life
+        self._heartbeat = heartbeat
         self._channels = channels
         # setup hints found at startup, sent with the first cycle and never again
         self._notices = list(notices or [])
@@ -375,7 +379,24 @@ class Agent:
         log.info("agent starting: interval=%ds, providers=%d", self._interval, len(self._providers))
         while True:
             try:
-                self.run_once()
+                batch, _ = self.run_cycle()
             except Exception as exc:  # keep the daemon alive across cycles
                 log.exception("cycle failed: %s", exc)
+                if self._heartbeat is not None:
+                    self._heartbeat.cycle_failed()
+            else:
+                if self._heartbeat is not None:
+                    self._heartbeat.cycle_ok(batch.errors, len(batch.events))
+            self._beat()
             time.sleep(self._interval)
+
+    def _beat(self) -> None:
+        if self._heartbeat is None:
+            return
+        try:
+            event = self._heartbeat.due()
+        except Exception as exc:  # noqa: BLE001 - the pulse must not stop the loop
+            log.warning("heartbeat failed: %s", exc)
+            return
+        if event is not None:
+            self.dispatch([event])

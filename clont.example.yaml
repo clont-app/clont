@@ -250,6 +250,15 @@ monitoring:
 #   api_key: "REPLACE_ME"        # secret — keep this file readable only by the agent
 #   timeout_seconds: 10
 
+# clont's own pulse. every_hours posts "clont alive, N cycles, M collectors
+# failing" to every channel above, whatever its min_severity — the first one
+# goes out at start. A dead clont sends nothing, and a missing message is easy
+# to miss, so ping_url is hit after every good cycle: point it at a
+# healthchecks.io style check and silence becomes an alert. Unset = off.
+# heartbeat:
+#   every_hours: 3
+#   ping_url: https://hc-ping.com/your-uuid   # secret, https only
+
 channels:
   # Always on. Logs a new condition immediately, then re-logs a standing one
   # at most this often (so it isn't logged every cycle).

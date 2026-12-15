@@ -77,6 +77,22 @@ class ChannelsConfig(_Model):
     state_file: str | None = None
 
 
+class HeartbeatConfig(_Model):
+    """clont's own pulse. every_hours sends an "alive" line to every channel,
+    ping_url is hit after each good cycle so a stopped clont is itself an alert"""
+
+    every_hours: float | None = Field(default=None, ge=0)  # unset/0 = no alive line
+    ping_url: str | None = None   # healthchecks.io style dead-man switch
+
+    @field_validator("ping_url")
+    @classmethod
+    def _ping_https(cls, v: str | None) -> str | None:
+        # the url is usually the secret, keep it off the wire in clear
+        if v is not None and not v.strip().lower().startswith("https://"):
+            raise ValueError("heartbeat.ping_url must use https://")
+        return v.strip() if v else v
+
+
 # --- API uplink (optional; paid tier)
 
 
@@ -329,6 +345,7 @@ class Config(BaseSettings):
     finops: FinOpsConfig = Field(default_factory=FinOpsConfig)
     monitoring: MonitoringConfig = Field(default_factory=MonitoringConfig)
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
+    heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     api: ApiConfig | None = None         # optional uplink to a clont server (paid tier)
 
     @field_validator("log_level")

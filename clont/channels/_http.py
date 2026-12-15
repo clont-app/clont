@@ -61,3 +61,16 @@ def post_json_recv(
         # exc carries the request URL; re-raise with only the status so callers
         # that log the exception can't leak the endpoint (or anything else).
         raise RuntimeError(f"server returned HTTP {exc.code}") from None
+
+
+def ping(url: str, timeout: float = 10.0) -> None:
+    """GET `url` for a dead-man switch. errors carry no url, it is often the secret"""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (operator-configured ping URL)
+            resp.read(1024)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"ping returned HTTP {exc.code}") from None
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise RuntimeError(f"ping failed: {type(reason).__name__}") from None
