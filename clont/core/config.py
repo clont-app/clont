@@ -81,7 +81,7 @@ class HeartbeatConfig(_Model):
     """clont's own pulse. every_hours sends an "alive" line to every channel,
     ping_url is hit after each good cycle so a stopped clont is itself an alert"""
 
-    every_hours: float | None = Field(default=None, ge=0)  # unset/0 = no alive line
+    every_hours: float | None = Field(default=8.0, ge=0)  # 0 = no alive line
     ping_url: str | None = None   # healthchecks.io style dead-man switch
 
     @field_validator("ping_url")

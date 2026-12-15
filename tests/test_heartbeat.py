@@ -129,6 +129,11 @@ def test_run_once_does_not_beat():
     assert chat.sent == []
 
 
+def test_config_defaults_to_8h_and_0_turns_it_off():
+    assert HeartbeatConfig().every_hours == 8
+    assert HeartbeatConfig(every_hours=0).every_hours == 0
+
+
 def test_config_wants_https_ping_and_non_negative_hours():
     assert HeartbeatConfig(every_hours=3, ping_url=" https://hc-ping.com/u ").ping_url == (
         "https://hc-ping.com/u"

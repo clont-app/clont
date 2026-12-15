@@ -252,11 +252,11 @@ monitoring:
 
 # clont's own pulse. every_hours posts "clont alive, N cycles, M collectors
 # failing" to every channel above, whatever its min_severity — the first one
-# goes out at start. A dead clont sends nothing, and a missing message is easy
-# to miss, so ping_url is hit after every good cycle: point it at a
-# healthchecks.io style check and silence becomes an alert. Unset = off.
+# goes out at start. On by default every 8h, 0 turns it off. A dead clont sends
+# nothing, and a missing message is easy to miss, so ping_url is hit after every
+# good cycle: point it at a healthchecks.io style check and silence becomes an alert.
 # heartbeat:
-#   every_hours: 3
+#   every_hours: 8         # 0.0167 = every minute, handy for a test
 #   ping_url: https://hc-ping.com/your-uuid   # secret, https only
 
 channels:
