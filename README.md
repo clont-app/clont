@@ -5,8 +5,9 @@
 
 ![clont scanning a sample aws account](docs/img/demo.gif)
 
-a long-running, **read-only** agent that watches your cloud for broken things and
-wasted money.
+find idle and wasted aws, kubernetes and vmware resources. open source,
+**read-only**, runs on your own box — a long-running agent that watches your cloud
+for broken things and wasted money.
 
 clont sits next to your aws accounts, your own vmware iron and your kubernetes
 clusters, looks around every few minutes, and pings you on slack / discord /
