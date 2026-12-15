@@ -51,6 +51,20 @@ the numbers are made up, the format is the real one.
 for the bigger picture (free local tier vs paid hosted one, how the pieces fit)
 see [docs/architecture.md](docs/architecture.md).
 
+## how clont compares
+
+- **one tool for aws, kubernetes and vmware.** kubecost mostly watches kubernetes,
+  komiser mostly lists cloud resources.
+- **read-only, on your own box.** vantage and cloudzero are hosted, your billing
+  data goes to them.
+- **runs on a schedule and pings you** on slack / discord / telegram. cloud
+  custodian is a policy engine, you write the rules yourself.
+- **open source, `pip install clont`**, one scan in a minute.
+
+where the others are stronger: kubecost goes deeper on per-namespace kubernetes
+cost, vantage and cloudzero have richer dashboards and billing views, and cloud
+custodian can fix things — clont only tells you.
+
 ## install
 
 ### before you install: aws first
