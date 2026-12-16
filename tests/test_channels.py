@@ -238,3 +238,113 @@ def test_build_shares_one_state_file(tmp_path):
     chans = build(cfg)
     stores = {id(c._store) for c in chans}
     assert len(stores) == 1 and None not in {c._store for c in chans}
+
+
+# --- resolve ----------------------------------------------------------------
+
+
+def test_resolved_after_missing_cycles(capture):
+    ch = TelegramChannel("t", "c")
+    assert ch.send(_event(key="spike", title="EC2 spend spike")) is True
+    assert ch.resolve_absent({"spike"}, 2) == 0          # still there
+    assert ch.resolve_absent(set(), 2) == 0              # one miss is not enough
+    assert ch.resolve_absent(set(), 2) == 1
+    text = capture[-1][1]["text"]
+    assert "RESOLVED: EC2 spend spike" in text
+    assert "was: \N{WARNING SIGN} warn, fired" in text
+    assert "lasted: 0m" in text
+    assert "instance i-123 at 99%" in text
+    assert ch.resolve_absent(set(), 2) == 0              # only once
+
+
+def test_comeback_resets_missing_count(capture):
+    ch = SlackChannel("https://x")
+    ch.send(_event(key="k"))
+    ch.resolve_absent(set(), 2)
+    ch.resolve_absent({"k"}, 2)                          # back again
+    assert ch.resolve_absent(set(), 2) == 0
+
+
+def test_resolved_key_alerts_again_on_send_once_channel(capture):
+    ch = DiscordChannel("https://x")
+    assert ch.send(_event(key="k")) is True
+    assert ch.send(_event(key="k")) is False
+    assert ch.resolve_absent(set(), 1) == 1
+    assert "RESOLVED" in capture[-1][1]["content"]
+    assert ch.send(_event(key="k")) is True
+
+
+def test_info_and_gated_events_never_resolve(capture):
+    ch = SlackChannel("https://x", min_severity=EventSeverity.INFO)
+    ch.send(_event(EventSeverity.INFO, key="digest"))
+    gated = SlackChannel("https://x", min_severity=EventSeverity.CRITICAL)
+    gated.send(_event(key="w"))
+    assert ch.resolve_absent(set(), 1) == 0
+    assert gated.resolve_absent(set(), 1) == 0
+
+
+def test_resolve_off_with_zero(capture):
+    ch = SlackChannel("https://x")
+    ch.send(_event())
+    assert ch.resolve_absent(set(), 0) == 0
+
+
+def test_failed_resolve_stays_open(monkeypatch):
+    import clont.channels.slack as slack
+
+    ch = SlackChannel("https://x")
+    monkeypatch.setattr(slack, "post_json", lambda *a, **k: 200)
+    ch.send(_event())
+
+    def boom(*a, **k):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(slack, "post_json", boom)
+    with pytest.raises(RuntimeError):
+        ch.resolve_absent(set(), 1)
+    sent = []
+    monkeypatch.setattr(slack, "post_json", lambda url, p, timeout=10.0: sent.append(p))
+    assert ch.resolve_absent(set(), 1) == 1
+    assert "RESOLVED" in sent[0]["text"]
+
+
+def test_open_alert_survives_restart(capture, tmp_path):
+    from clont.channels.state import SentStore
+
+    path = tmp_path / "state.json"
+    SlackChannel("https://x", store=SentStore(path)).send(_event(key="k", title="disk full"))
+    again = SlackChannel("https://x", store=SentStore(path))
+    assert again.resolve_absent(set(), 1) == 1
+    assert "RESOLVED: disk full" in capture[-1][1]["text"]
+    # dropped from disk too
+    assert SentStore(path).for_channel("slack") == {}
+
+
+def test_old_state_format_still_throttles(capture, tmp_path):
+    import json
+    from datetime import UTC, datetime
+
+    from clont.channels.state import SentStore
+
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"slack": {"k": datetime.now(UTC).isoformat()}}))
+    ch = SlackChannel("https://x", store=SentStore(path))
+    assert ch.send(_event(key="k")) is False
+    # no title on record, nothing to say what cleared
+    assert ch.resolve_absent(set(), 1) == 0
+
+
+def test_resolved_text_shapes():
+    from datetime import UTC, datetime
+
+    from clont.channels.base import resolved_lines
+    from clont.channels.state import Sent
+
+    first = datetime(2026, 12, 14, 9, 10, tzinfo=UTC)
+    sent = Sent(last=first, first=first, title="t", message="x" * 2000, severity="critical")
+    title, facts, was = resolved_lines(sent, datetime(2026, 12, 14, 14, 30, tzinfo=UTC))
+    assert title == "RESOLVED: t"
+    assert facts == ["was: critical, fired 2026-12-14 09:10 UTC", "lasted: 5h 20m"]
+    assert len(was) == 600 and was.endswith("\N{HORIZONTAL ELLIPSIS}")
+    _, facts, _ = resolved_lines(sent, datetime(2026, 12, 16, 12, 0, tzinfo=UTC))
+    assert facts[1] == "lasted: 2d 2h"

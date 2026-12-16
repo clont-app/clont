@@ -201,7 +201,9 @@ how each one works: [docs/findings.md](docs/findings.md).
 - **credentials refresh themselves** — the agent survives expiry without a restart.
 - **channels** — log (always on) plus slack, discord and telegram, each with its
   own severity floor and repeat throttle. set `channels.state_file` and a
-  restart doesn't re-alert everything still open.
+  restart doesn't re-alert everything still open. when a warn/critical alert
+  clears, clont sends a "resolved" line that names it, its severity, when it
+  fired and how long it lasted.
 - **api uplink** (optional, paid) — add an `api:` block and each cycle ships its
   batch to your clont server and dispatches whatever events come back. two-way on
   purpose: your channel tokens never leave the agent. leave the block out and

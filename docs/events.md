@@ -43,5 +43,21 @@ last-sent times live in memory, so a restart starts every window over and
 re-alerts whatever is still open. set `channels.state_file` to a writable path
 and they survive it (the helm chart points it at `/var/lib/clont/alert-state.json`).
 
+when a warn/critical alert is gone for `channels.resolve_after_cycles` clean
+cycles (default 2), each channel that sent it gets a new message, not an edit:
+
+```
+✅ RESOLVED: EC2 spend spike in eu-west-1
+was: ⚠ warn, fired 2026-12-14 09:10 UTC
+lasted: 5h 20m
+
+<the original alert text>
+```
+
+then the key is forgotten, so if the condition comes back it alerts again, even
+on a send-once channel. a cycle where a collector or the api uplink failed never
+resolves anything, a gap in data is not a fix. info events (digests, showback)
+are reports, they never get a resolved line.
+
 channels live outside the clouds they report on and use their own credentials,
 kept away from the read-only cloud role.

@@ -111,6 +111,7 @@ class Agent:
         uplink: ApiUplink | None = None,
         notices: list[Event] | None = None,
         heartbeat: Heartbeat | None = None,
+        resolve_after_cycles: int = 2,
     ) -> None:
         self._providers = providers
         # only the daemon loop beats, a one-off scan is not a sign of life
@@ -118,6 +119,9 @@ class Agent:
         self._channels = channels
         # setup hints found at startup, sent with the first cycle and never again
         self._notices = list(notices or [])
+        # one-shot by design, their absence next cycle is not a fix
+        self._notice_keys = {n.key for n in self._notices}
+        self._resolve_after = resolve_after_cycles
         self._uplink = uplink
         # None = CloudWatch metric collection is off, so the metric detectors
         # below never see a point. Health checks are unaffected (they're free).
@@ -339,6 +343,18 @@ class Agent:
                     log.warning("channel %s failed: %s", channel.name, exc)
         return delivered
 
+    def _resolve(self, present: set[str]) -> int:
+        resolved = 0
+        for channel in self._channels:
+            resolve = getattr(channel, "resolve_absent", None)
+            if resolve is None:
+                continue
+            try:
+                resolved += resolve(present, self._resolve_after)
+            except Exception as exc:  # noqa: BLE001 - one channel must not block others
+                log.warning("channel %s resolve failed: %s", channel.name, exc)
+        return resolved
+
     def run_once(self, force: bool = False) -> int:
         """Run a single cycle, returning the number of deliveries."""
         return self.run_cycle(force=force)[1]
@@ -359,12 +375,17 @@ class Agent:
         batch = self._collect_batch(force)
         events = [*self._notices, *batch.events]
         self._notices = []
+        complete = not batch.errors
         if self._uplink is not None:
             try:
                 events.extend(self._uplink.ship(batch))
             except Exception as exc:  # noqa: BLE001 - the server must not break local dispatch
                 log.warning("api uplink failed: %s", exc)
+                complete = False
         delivered = self.dispatch(events)
+        # a failed collector says nothing about what cleared, so no resolve that cycle
+        if complete:
+            delivered += self._resolve({e.key for e in events} | self._notice_keys)
         log.info(
             "cycle complete: %d event(s) evaluated, %d deliver(ies)",
             len(events),

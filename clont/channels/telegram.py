@@ -8,11 +8,11 @@ Bot API — no SDK needed.
 from __future__ import annotations
 
 import html
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from clont.channels._http import post_json
-from clont.channels.base import AbstractChannel
-from clont.channels.state import SentStore
+from clont.channels.base import AbstractChannel, resolved_lines
+from clont.channels.state import Sent, SentStore
 from clont.events.models import Event, EventSeverity
 
 _EMOJI = {
@@ -20,6 +20,7 @@ _EMOJI = {
     EventSeverity.WARN: "\N{WARNING SIGN}",
     EventSeverity.CRITICAL: "\N{POLICE CARS REVOLVING LIGHT}",
 }
+_OK = "\N{WHITE HEAVY CHECK MARK}"
 
 
 class TelegramChannel(AbstractChannel):
@@ -41,6 +42,16 @@ class TelegramChannel(AbstractChannel):
         emoji = _EMOJI.get(event.severity, "")
         # HTML parse mode: escape dynamic text, bold the title.
         text = f"{emoji} <b>{html.escape(event.title)}</b>\n{html.escape(event.message)}"
+        post_json(
+            self._url,
+            {"chat_id": self._chat_id, "text": text, "parse_mode": "HTML"},
+        )
+
+    def _deliver_resolved(self, key: str, sent: Sent, now: datetime) -> None:
+        title, facts, was = resolved_lines(sent, now, _EMOJI)
+        text = f"{_OK} <b>{html.escape(title)}</b>\n" + "\n".join(html.escape(f) for f in facts)
+        if was:
+            text += f"\n\n{html.escape(was)}"
         post_json(
             self._url,
             {"chat_id": self._chat_id, "text": text, "parse_mode": "HTML"},

@@ -332,6 +332,7 @@ def build_agent(config: Config) -> Agent:
     return Agent(
         providers,
         channels.build(config.channels),
+        resolve_after_cycles=config.channels.resolve_after_cycles,
         interval_seconds=config.interval_seconds,
         lookback_days=config.lookback_days,
         spend_baseline_days=config.finops.spend_baseline_days,

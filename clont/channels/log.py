@@ -8,10 +8,10 @@ cycle).
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from clont.channels.base import AbstractChannel
-from clont.channels.state import SentStore
+from clont.channels.state import Sent, SentStore
 from clont.core.logging import get_logger
 from clont.events.models import Event, EventSeverity
 
@@ -40,5 +40,16 @@ class LogChannel(AbstractChannel):
             "resource": event.resource.resource_id if event.resource else None,
             "timestamp": event.timestamp.isoformat(),
             **event.payload,
+        }
+        log.info(json.dumps(record))
+
+    def _deliver_resolved(self, key: str, sent: Sent, now: datetime) -> None:
+        record = {
+            "key": key,
+            "resolved": True,
+            "severity": sent.severity,
+            "title": sent.title,
+            "first_seen": sent.first.isoformat(),
+            "timestamp": now.isoformat(),
         }
         log.info(json.dumps(record))

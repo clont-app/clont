@@ -289,6 +289,11 @@ each condition was sent, so a restart doesn't re-alert every open one. unset kee
 it in memory. the helm chart sets `/var/lib/clont/alert-state.json`; turn on
 `persistence.enabled` to keep it across pod reschedules too.
 
+**`channels.resolve_after_cycles`** (int, default `2`, `0` = off) — a warn or
+critical alert missing from this many cycles in a row gets a "resolved" message on
+every channel that sent it. a cycle with a failed collector or a failed api uplink
+doesn't count, since it can't tell a fix from a gap.
+
 **`heartbeat`** — clont's own pulse, on by default. only the daemon beats,
 `clont run --once` does not.
 

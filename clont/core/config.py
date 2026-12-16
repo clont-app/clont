@@ -75,6 +75,8 @@ class ChannelsConfig(_Model):
     telegram: TelegramConfig | None = None
     # where last-sent times live so a restart doesn't re-alert. unset = memory only
     state_file: str | None = None
+    # a warn/critical alert gone this many clean cycles in a row gets a resolved line. 0 = off
+    resolve_after_cycles: int = Field(default=2, ge=0)
 
 
 class HeartbeatConfig(_Model):
@@ -483,6 +485,7 @@ channels:
   # telegram:
   #   bot_token: "123456:ABC-DEF..."
   #   chat_id: "-1001234567890"
+  # resolve_after_cycles: 2   # warn/critical gone this many cycles -> a "resolved" line, 0 = off
 """
 
 

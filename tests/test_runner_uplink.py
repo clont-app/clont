@@ -164,3 +164,54 @@ def test_the_same_resource_is_only_recommended_once(monkeypatch):
     assert len(batch.recommendations) == 1
     assert batch.recommendations[0].estimated_savings.amount == Decimal("61")
     assert len(batch.events) == 1
+
+
+class _ResolvingChannel(_RecordingChannel):
+    name = "resolving"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[set, int]] = []
+
+    def resolve_absent(self, present: set, after: int) -> int:
+        self.calls.append((present, after))
+        return 0
+
+
+def test_resolve_sees_cycle_keys_and_notices(monkeypatch):
+    channel = _ResolvingChannel()
+    agent = Agent([], [channel], notices=[_event("notice:1")], resolve_after_cycles=3)
+    monkeypatch.setattr(agent, "_collect_batch", lambda force=False: Batch(events=[_event("a")]))
+    agent.run_once()
+    agent.run_once()
+    # the notice went out once, but it still counts as present so it never "resolves"
+    assert channel.calls == [({"a", "notice:1"}, 3), ({"a", "notice:1"}, 3)]
+
+
+def test_no_resolve_on_collector_error(monkeypatch):
+    channel = _ResolvingChannel()
+    agent = Agent([], [channel])
+    monkeypatch.setattr(agent, "_collect_batch", lambda force=False: Batch(errors=["x failed: y"]))
+    agent.run_once()
+    assert channel.calls == []
+
+
+def test_no_resolve_on_uplink_error(monkeypatch):
+    channel = _ResolvingChannel()
+    agent = Agent([], [channel], uplink=_FakeUplink(raises=True))
+    monkeypatch.setattr(agent, "_collect_batch", lambda force=False: Batch())
+    agent.run_once()
+    assert channel.calls == []
+
+
+def test_spike_clears_end_to_end(monkeypatch):
+    from clont.channels import slack
+    from clont.channels.slack import SlackChannel
+
+    posted = []
+    monkeypatch.setattr(slack, "post_json", lambda url, p, timeout=10.0: posted.append(p["text"]))
+    agent = Agent([], [SlackChannel("https://x")])
+    batches = iter([[_event("spike", title="spend spike")], [], [], []])
+    monkeypatch.setattr(agent, "_collect_batch", lambda force=False: Batch(events=next(batches)))
+    assert [agent.run_once() for _ in range(4)] == [1, 0, 1, 0]
+    assert posted[1].startswith(":white_check_mark: *RESOLVED: spend spike*")
