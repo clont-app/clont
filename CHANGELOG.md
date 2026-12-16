@@ -1,6 +1,13 @@
 # changelog
 
-## Unreleased
+## 0.6.1
+
+### install
+
+- runs on python 3.12 and 3.13 too, not only 3.14. before this, `pip install clont`
+  on 3.12/3.13 quietly picked the empty 0.0.1 placeholder with no `clont` command
+
+### features
 
 - alert routing: `channels.destinations` names extra slack/discord/telegram
   targets, `channels.routing.routes` sends a matching alert (by `kind`, `account`,

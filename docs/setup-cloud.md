@@ -12,7 +12,7 @@ minutes, most of it waiting for aws.
 - an aws account, and permission to create an iam role in it (or someone who can
   do steps 1 and 2 for you)
 - somewhere to run a small container later: a linux box with docker, or a
-  kubernetes cluster. step 3 only needs python 3.14+ on your laptop.
+  kubernetes cluster. step 3 only needs python 3.12+ on your laptop.
 - a slack / discord / telegram webhook if you want pings, step 6
 
 ## words used below
@@ -261,7 +261,7 @@ CLONT_CONFIG=./clont.yaml clont run --once --summary -
 one cycle, a summary to the screen, then it exits. you should see something like:
 
 ```
-clont scan summary (2026-11-09T10:21:04+00:00, clont 0.6.0)
+clont scan summary (2026-11-09T10:21:04+00:00, clont 0.6.1)
 accounts:   prod
 duration:   38.2s
 
@@ -327,7 +327,7 @@ pick one.
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.6.0
+  ghcr.io/clont-app/clont:0.6.1
 docker logs -f clont
 ```
 

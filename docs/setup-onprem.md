@@ -17,7 +17,7 @@ budgets, waste findings — works exactly like the aws side.
 
 - a vcenter (or a standalone esxi host), and someone who can create a user in it
 - somewhere to run a small container: a linux box with docker, or a kubernetes
-  cluster. step 1 only needs python 3.14+ on your laptop.
+  cluster. step 1 only needs python 3.12+ on your laptop.
 - rough monthly numbers for your hardware: power, rack/network, licenses, and
   what the servers cost to buy. estimates are fine — step 3 explains why.
 - the pod/container must reach vcenter on port 443
@@ -227,7 +227,7 @@ CLONT_CONFIG=./clont.yaml clont run --once --summary -
 one cycle, a summary to the screen, then it exits:
 
 ```
-clont scan summary (2026-11-09T10:21:04+00:00, clont 0.6.0)
+clont scan summary (2026-11-09T10:21:04+00:00, clont 0.6.1)
 accounts:   dc1
 duration:   22.7s
 
@@ -259,7 +259,7 @@ read it in this order:
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e DC1_VSPHERE_PASSWORD='...' \
-  ghcr.io/clont-app/clont:0.6.0
+  ghcr.io/clont-app/clont:0.6.1
 docker logs -f clont
 ```
 
