@@ -169,6 +169,20 @@ def test_same_name_in_two_regions_picks_the_resource_region():
     assert index.tags_for(_res("lambda", "job", region="eu-west-1")) == (("team", "eu"),)
 
 
+def test_untagged_twin_in_another_region_gets_no_owner():
+    index = OwnerIndex()
+    index.add(_arn("lambda", "function:etl", "eu-west-1"), (("team", "payments"),))
+    index.add(_arn("ecs", "cluster/etl", "eu-west-1"), (("team", "payments"),))
+    assert index.tags_for(_res("lambda", "etl", region="us-east-1")) == ()
+    assert index.tags_for(_res("ecs", "etl", region="us-east-1")) == ()
+
+
+def test_s3_bucket_matches_whatever_region_the_collector_says():
+    index = OwnerIndex()
+    index.add("arn:aws:s3:::logs", (("team", "ops"),))
+    assert index.tags_for(_res("s3", "logs", region="us-east-1")) == (("team", "ops"),)
+
+
 def test_build_index_pages_and_keeps_only_owner_keys():
     tagging = _Tagging(
         [

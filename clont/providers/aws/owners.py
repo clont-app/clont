@@ -97,8 +97,8 @@ class OwnerIndex:
         if parsed is None:
             return
         service, region, rid = parsed
+        # s3 arns carry no region, they land under "" here
         self._scoped[(service, region, rid)] = tags
-        self._scoped.setdefault((service, "", rid), tags)
         # a name two resources share with different owners is nobody's
         prev = self._bare.get(rid, tags)
         self._bare[rid] = tags if prev == tags else None
@@ -114,6 +114,9 @@ class OwnerIndex:
             )
             if hit:
                 return hit
+        # a known service never borrows a same-named resource from another region
+        if resource.service in _ARN_SERVICES:
+            return ()
         return self._bare.get(rid) or ()
 
 
