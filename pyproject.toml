@@ -7,7 +7,7 @@ name = "clont"
 dynamic = ["version"]
 description = "Read-only monitoring and FinOps agent for AWS, VMware and Kubernetes: finds broken things and wasted money, pings Slack, Discord or Telegram"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = ["finops", "cloud-cost", "cost-optimization", "aws", "vmware", "kubernetes", "monitoring", "observability"]
@@ -16,6 +16,8 @@ classifiers = [
     "Intended Audience :: Developers",
     "Topic :: System :: Monitoring",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
