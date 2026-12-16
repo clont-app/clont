@@ -1,5 +1,22 @@
 # changelog
 
+## 0.6.0
+
+### features
+
+- heartbeat: clont posts "clont alive, N cycles, M collectors failing" to every
+  channel, the first one at start, then every 8h by default
+  (`heartbeat.every_hours`, 0 turns it off)
+- `heartbeat.ping_url` (https only) is hit after every good cycle, so a
+  healthchecks.io style check alerts when clont goes silent
+- resolved alerts: a warn/critical alert missing for
+  `channels.resolve_after_cycles` clean cycles in a row (default 2, 0 = off)
+  gets a "RESOLVED" message on slack, discord, telegram and the log. it repeats
+  the alert title, severity, when it fired, how long it lasted and the original
+  text. a cycle with a failed collector never resolves anything
+- the alert state file now keeps title, text, severity and first-seen time per
+  alert, so a restart still resolves what was open. old files load as before
+
 ## 0.5.9
 
 ### docs
