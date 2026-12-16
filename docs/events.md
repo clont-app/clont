@@ -13,8 +13,11 @@ collect (read-only) ──► detect ──► events ──► send to channels
    (`monitoring:health:prod:aws:ec2:i-123` — `prod` is the account alias, so two
    accounts never collide). the key is how clont recognises the same problem next
    cycle.
-3. **dispatch.** hand every event to every channel. each channel decides for
-   itself with two knobs:
+3. **dispatch.** hand every event to its channels: the log always, then the
+   destinations of the first matching route in `channels.routing`, or the shared
+   slack/discord/telegram when no route matches (see
+   [configuration.md](configuration.md)). each channel decides for itself with
+   two knobs:
    - **`min_severity`** — ignore anything below this.
    - **`repeat_hours`** — after firing for a key, stay quiet this long. unset
      means fire once and never again.

@@ -44,3 +44,7 @@ class CloudResource:
     resource_id: str      # e.g. instance id, bucket name
     region: str | None = None
     alias: str | None = None      # account alias (e.g. "prod") for attribution
+    # owner hints for alert routing. tags are sorted (key, value) pairs so it stays hashable,
+    # place is where it lives on own iron, e.g. ("/dc1/vm/payments", "cluster-a")
+    tags: tuple[tuple[str, str], ...] = ()
+    place: tuple[str, ...] = ()

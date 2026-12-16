@@ -46,7 +46,11 @@ class AbstractChannel(ABC):
         min_severity: EventSeverity = EventSeverity.WARN,
         repeat_after: timedelta | None = None,
         store: SentStore | None = None,
+        name: str | None = None,
     ) -> None:
+        # a routed destination gets its own name, so its state never mixes with the shared one
+        if name is not None:
+            self.name = name
         self.min_severity = min_severity
         self.repeat_after = repeat_after
         # key -> last delivery time. with a store it survives a restart,

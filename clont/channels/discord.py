@@ -25,8 +25,11 @@ class DiscordChannel(AbstractChannel):
         min_severity: EventSeverity = EventSeverity.WARN,
         repeat_after: timedelta | None = None,
         store: SentStore | None = None,
+        name: str | None = None,
     ) -> None:
-        super().__init__(min_severity=min_severity, repeat_after=repeat_after, store=store)
+        super().__init__(
+            min_severity=min_severity, repeat_after=repeat_after, store=store, name=name
+        )
         self._webhook_url = webhook_url
 
     def _deliver(self, event: Event) -> None:

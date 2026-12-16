@@ -92,6 +92,8 @@ DATASTORE_PATHS = (
 )
 VM_PATHS = (
     "name",
+    # its folder, for the path alert routing keys an owner on
+    "parent",
     "runtime.host",
     "runtime.powerState",
     "config.template",
@@ -284,7 +286,8 @@ class VsphereInventory:
         if devices:
             vm_paths = VCENTER_GC_VM_PATHS if self.api_type == VCENTER else GC_VM_PATHS
         vms = self.properties(vim.VirtualMachine, vm_paths)
-        # only to qualify a pool name: two datacenters may each hold a "prod" cluster
+        # to qualify a pool name (two datacenters may each hold a "prod" cluster) and
+        # to give a vm its folder path
         folders = self.properties(vim.Folder, FOLDER_PATHS)
         datacenters = self.properties(vim.Datacenter, DATACENTER_PATHS)
 

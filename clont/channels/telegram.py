@@ -33,8 +33,11 @@ class TelegramChannel(AbstractChannel):
         min_severity: EventSeverity = EventSeverity.WARN,
         repeat_after: timedelta | None = None,
         store: SentStore | None = None,
+        name: str | None = None,
     ) -> None:
-        super().__init__(min_severity=min_severity, repeat_after=repeat_after, store=store)
+        super().__init__(
+            min_severity=min_severity, repeat_after=repeat_after, store=store, name=name
+        )
         self._url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         self._chat_id = chat_id
 

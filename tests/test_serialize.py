@@ -37,6 +37,8 @@ def test_nested_value_types():
         "resource_id": "db-1",
         "region": "us-east-1",
         "alias": "prod",
+        "tags": [],
+        "place": [],
     }
 
 

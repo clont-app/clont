@@ -294,11 +294,76 @@ critical alert missing from this many cycles in a row gets a "resolved" message 
 every channel that sent it. a cycle with a failed collector or a failed api uplink
 doesn't count, since it can't tell a fix from a gap.
 
+**`channels.destinations`** (map, default empty) — named extra channels, each with
+exactly one of `slack`, `discord` or `telegram` (same fields as above, including
+`min_severity` and `repeat_hours`). a destination is only reached through a route,
+and keeps its own sent state under `<type>:<name>`, e.g. `slack:payments`.
+
+**`channels.routing`** — who gets which alert. the log always gets everything. an
+event matching a route goes **only** to that route's destinations, the first
+matching route wins. an event no route matches goes to the shared
+`slack`/`discord`/`telegram` above, so no routes = the old behaviour.
+
+- `owner_tags` (list, default `[team, owner]`) — tag keys read in order, key match
+  is case-insensitive, the first non-blank value is the owner.
+- `routes` (list) — each is `{match: {...}, to: [destination, ...]}`. every key in
+  `match` must hold. a value is a string or a list (any of), case-insensitive,
+  globs allowed (`"/dc1/vm/pay*"`). a key the event has no value for never matches.
+
+match keys:
+
+- `kind` — what the event is: `heartbeat`, the recommendation kind for a
+  recommendation (`idle`, `rightsize`, `idle-vm`, `orphaned-ami`, ... the 6th field of a
+  `finops:rec:` key), otherwise the second field of the key: `spend` (digest,
+  spike, forecast), `budget`, `showback`, `k8s`, `transfer`, `agent`,
+  `agent-cache`, `anomaly`, `rule`, `forecast` (disk full), `health`. the cur
+  setup notice is `cur-setup`. see [events.md](events.md) for the keys.
+- `account` — the account or site alias, off the resource or else out of the
+  key. k8s namespace showback and the heartbeat have none.
+- `cloud` — `aws`, `onprem`, ... the heartbeat has none.
+- `owner` — the owner tag value, else on own iron the last path segment of the
+  resource's first place (its vm folder or cluster), so `/dc1/vm/payments` is
+  owner `payments`.
+- `place` — vm folder path or cluster name, holds if any of them matches.
+
+where the owner comes from:
+
+- **aws** — the resource's own tags, read once per account with the tagging api
+  (`tag:GetResources`, free, read-only, already in the [iam policy](iam.md)) and
+  refreshed at most hourly. only done when a route matches on `owner`. covers
+  ec2 instances, ebs volumes and snapshots, amis, nat gateways, elastic ips,
+  enis, s3 buckets, rds, elasticache, dynamodb, load balancers and target groups,
+  lambda, eks, ecs, redshift, auto scaling groups, and anything keyed by its arn.
+  a denied call is logged once and the alert just goes out untagged.
+- **vsphere** — `place` is the vm's folder (`/dc1/vm/payments`, the datacenter's
+  root vm folder is left out) and its cluster. host and datastore findings get
+  the cluster only, site-wide ones nothing. vsphere tags and custom attributes
+  are not read.
+
+```yaml
+channels:
+  slack: {webhook_url: https://hooks.slack.com/services/XXX}   # shared
+  destinations:
+    payments:
+      slack: {webhook_url: https://hooks.slack.com/services/YYY}
+    ops-tg:
+      telegram: {bot_token: "123:ABC", chat_id: "-100123"}
+  routing:
+    owner_tags: [team, owner]
+    routes:
+      - match: {kind: heartbeat}
+        to: [ops-tg]
+      - match: {owner: payments}
+        to: [payments]
+      - match: {account: prod, cloud: aws}
+        to: [payments, ops-tg]
+```
+
 **`heartbeat`** — clont's own pulse, on by default. only the daemon beats,
 `clont run --once` does not.
 
 - `every_hours` (float, default `8`, `0` = off) — posts "clont alive" with the cycles run,
-  failed cycles and failing collectors since the last one, to every channel. it
+  failed cycles and failing collectors since the last one, to every shared channel (or a `kind: heartbeat` route). it
   skips `min_severity` and `repeat_hours`, the cadence is this number. the first
   one goes out at start, so a restart shows up too. fractions work, `0.0167` is
   about a minute — handy for a test, with a short `interval_seconds` too.

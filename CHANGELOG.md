@@ -1,5 +1,15 @@
 # changelog
 
+## Unreleased
+
+- alert routing: `channels.destinations` names extra slack/discord/telegram
+  targets, `channels.routing.routes` sends a matching alert (by `kind`, `account`,
+  `cloud`, `owner` tag or vm folder, `place`) only there, first match wins.
+  no match goes to the shared channels as before, the log still gets everything
+- routing owners: aws owner tags come from the tagging api (`tag:GetResources`),
+  once per account per hour, only when a route matches on `owner`. vsphere
+  findings carry the vm's folder and cluster as `place`
+
 ## 0.6.0
 
 ### features

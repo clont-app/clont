@@ -13,6 +13,7 @@ from clont.api.uplink import ApiUplink
 from clont.core.config import AWSConfig, Config, MetricsConfig
 from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
+from clont.core.models import Cloud
 from clont.events.models import Event
 from clont.finops.aws import cur_setup
 from clont.finops.base import FinOpsTuning
@@ -24,6 +25,7 @@ from clont.finops.onprem import waste as _onprem_waste  # noqa: F401 - for regis
 from clont.finops.onprem.config import OnPremSite
 from clont.monitoring.base import PER_METRIC_USD, MetricsPolicy
 from clont.providers.aws import organizations
+from clont.providers.aws.owners import OwnerLookup
 from clont.providers.aws.provider import AWSProvider
 from clont.providers.base import Provider
 from clont.providers.onprem.provider import OnPremProvider
@@ -270,6 +272,15 @@ def _member_configs(payer: AWSProvider, aws: AWSConfig) -> list[tuple[str, AWSCo
     return out
 
 
+def _owners(config: Config, providers: list[Provider]) -> OwnerLookup | None:
+    """aws owner tags, only read when some route matches on owner"""
+    routing = config.channels.routing
+    if not any("owner" in route.match for route in routing.routes):
+        return None
+    aws = [p for p in providers if p.cloud == Cloud.AWS]
+    return OwnerLookup(aws, routing.owner_tags) if aws else None
+
+
 def build_agent(config: Config) -> Agent:
     """Construct authenticated providers + channels.
 
@@ -332,6 +343,7 @@ def build_agent(config: Config) -> Agent:
     return Agent(
         providers,
         channels.build(config.channels),
+        owners=_owners(config, providers),
         resolve_after_cycles=config.channels.resolve_after_cycles,
         interval_seconds=config.interval_seconds,
         lookback_days=config.lookback_days,

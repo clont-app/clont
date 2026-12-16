@@ -92,6 +92,7 @@ from clont.providers.onprem.inventory import (
     SiteInventory,
     Snapshot,
     Vm,
+    vm_place,
 )
 from clont.providers.onprem.metrics import Usage
 from clont.providers.onprem.provider import OnPremProvider
@@ -208,7 +209,11 @@ class OnPremWasteCollector:
                     peers=self._peers(),
                 )
             )
-        return [self._rec(finding) for finding in _count_once(_once(findings))]
+        places = _places(site)
+        return [
+            self._rec(finding, places.get(finding.uid) or places.get(finding.region, ()))
+            for finding in _count_once(_once(findings))
+        ]
 
     def _site(self) -> SiteInventory:
         # the browsed pass when the provider has one, gc needs the file list
@@ -237,7 +242,7 @@ class OnPremWasteCollector:
     def _card(self, pool: Pool) -> dict:
         return self._provider.site.card_for(pool.key, pool.name)
 
-    def _rec(self, finding: Finding) -> Recommendation:
+    def _rec(self, finding: Finding, place: tuple[str, ...] = ()) -> Recommendation:
         return Recommendation(
             cloud=str(Cloud.ONPREM),
             service=_SERVICE,
@@ -248,6 +253,7 @@ class OnPremWasteCollector:
                 resource_id=finding.resource_id,
                 region=finding.region,
                 alias=self._provider.alias,
+                place=place,
             ),
             summary=finding.summary,
             estimated_savings=Money(
@@ -256,6 +262,19 @@ class OnPremWasteCollector:
             priced_region=finding.region,
             approximate=finding.approximate,
         )
+
+
+def _places(site: SiteInventory) -> dict[str, tuple[str, ...]]:
+    """finding uid (a vm moref) or region (a pool key) -> its place"""
+    out: dict[str, tuple[str, ...]] = {}
+    for pool in site.pools:
+        if pool.kind == "cluster":
+            out[pool.key] = (pool.name,)
+        for vm in pool.vms:
+            out[vm.uid] = vm_place(vm, pool)
+    for vm in site.orphan_vms:
+        out[vm.uid] = vm_place(vm, None)
+    return out
 
 
 def _once(findings: Iterable[Finding]) -> list[Finding]:

@@ -68,6 +68,65 @@ class TelegramConfig(_Model):
     repeat_hours: float | None = None
 
 
+class DestinationConfig(_Model):
+    """A named extra place to send alerts, exactly one channel type."""
+
+    slack: SlackConfig | None = None
+    discord: DiscordConfig | None = None
+    telegram: TelegramConfig | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> DestinationConfig:
+        set_ = [n for n in ("slack", "discord", "telegram") if getattr(self, n) is not None]
+        if len(set_) != 1:
+            raise ValueError(
+                f"a destination needs exactly one of slack/discord/telegram, got {set_ or 'none'}"
+            )
+        return self
+
+    @property
+    def kind(self) -> str:
+        return next(n for n in ("slack", "discord", "telegram") if getattr(self, n) is not None)
+
+
+MATCH_KEYS = ("kind", "account", "cloud", "owner", "place")
+
+
+class RouteConfig(_Model):
+    """One routing rule. every key in `match` must hold, a list value is any-of, globs ok"""
+
+    match: dict[str, str | list[str]]
+    to: list[str]
+
+    @field_validator("match")
+    @classmethod
+    def _known_keys(cls, v: dict[str, str | list[str]]) -> dict[str, str | list[str]]:
+        if not v:
+            raise ValueError("a route needs a non-empty match")
+        unknown = sorted(set(v) - set(MATCH_KEYS))
+        if unknown:
+            raise ValueError(
+                f"unknown match key(s) {', '.join(unknown)}, known: {', '.join(MATCH_KEYS)}"
+            )
+        for key, val in v.items():
+            if isinstance(val, list) and not val:
+                raise ValueError(f"match.{key} is an empty list, it would never match")
+        return v
+
+    @field_validator("to")
+    @classmethod
+    def _to_not_empty(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("a route needs at least one destination in `to`")
+        return v
+
+
+class RoutingConfig(_Model):
+    # tag keys that name an owner, read in order, first non-blank value wins
+    owner_tags: list[str] = Field(default_factory=lambda: ["team", "owner"])
+    routes: list[RouteConfig] = Field(default_factory=list)  # first match wins
+
+
 class ChannelsConfig(_Model):
     log: LogConfig = Field(default_factory=LogConfig)   # always on
     slack: SlackConfig | None = None
@@ -77,6 +136,21 @@ class ChannelsConfig(_Model):
     state_file: str | None = None
     # a warn/critical alert gone this many clean cycles in a row gets a resolved line. 0 = off
     resolve_after_cycles: int = Field(default=2, ge=0)
+    # named extra channels, only reached through a route
+    destinations: dict[str, DestinationConfig] = Field(default_factory=dict)
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
+
+    @model_validator(mode="after")
+    def _routes_name_destinations(self) -> ChannelsConfig:
+        for i, route in enumerate(self.routing.routes):
+            missing = [n for n in route.to if n not in self.destinations]
+            if missing:
+                known = ", ".join(sorted(self.destinations)) or "none configured"
+                raise ValueError(
+                    f"channels.routing.routes[{i}].to names unknown destination(s) "
+                    f"{', '.join(missing)} (known: {known})"
+                )
+        return self
 
 
 class HeartbeatConfig(_Model):
@@ -486,6 +560,14 @@ channels:
   #   bot_token: "123456:ABC-DEF..."
   #   chat_id: "-1001234567890"
   # resolve_after_cycles: 2   # warn/critical gone this many cycles -> a "resolved" line, 0 = off
+  # destinations:             # named extra channels, only reached through a route
+  #   payments:
+  #     slack: {webhook_url: https://hooks.slack.com/services/AAA/BBB/CCC}
+  # routing:                  # first match wins, no match -> the channels above, log gets all
+  #   owner_tags: [team, owner]
+  #   routes:
+  #     - match: {owner: payments}    # also kind, account, cloud, place. globs ok
+  #       to: [payments]
 """
 
 

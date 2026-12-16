@@ -15,6 +15,7 @@ from clont.agent.cadence import (
 from clont.agent.heartbeat import Heartbeat
 from clont.api.uplink import ApiUplink, Batch
 from clont.channels.base import Channel
+from clont.channels.routing import Router
 from clont.core import registry
 from clont.core.logging import get_logger
 from clont.core.config import BudgetRule
@@ -38,6 +39,7 @@ from clont.events.models import Event
 from clont.finops.base import FinOpsTuning
 from clont.finops.k8s.source import KubernetesSource
 from clont.monitoring.base import MetricsPolicy
+from clont.providers.aws.owners import OwnerLookup
 from clont.providers.base import Provider
 
 log = get_logger("clont.agent")
@@ -69,7 +71,7 @@ class Agent:
     """Ties providers, detectors and channels together into a cycle.
 
     One cycle: for every provider, run each registered collector, feed its
-    output through the detectors, and hand every event to every channel — each
+    output through the detectors, and hand every event to its routed channels — each
     channel decides whether to deliver based on its own severity gate and
     repeat throttle. A failing collector or channel is logged and skipped — it
     must not take down the loop.
@@ -78,7 +80,7 @@ class Agent:
     def __init__(
         self,
         providers: list[Provider],
-        channels: list[Channel],
+        channels: list[Channel] | Router,
         *,
         interval_seconds: int = 300,
         lookback_days: int = 1,
@@ -112,11 +114,15 @@ class Agent:
         notices: list[Event] | None = None,
         heartbeat: Heartbeat | None = None,
         resolve_after_cycles: int = 2,
+        owners: OwnerLookup | None = None,
     ) -> None:
         self._providers = providers
         # only the daemon loop beats, a one-off scan is not a sign of life
         self._heartbeat = heartbeat
-        self._channels = channels
+        # a plain list is a router with no routes: every channel gets every event
+        self._router = channels if isinstance(channels, Router) else Router(channels)
+        # aws owner tags for routing, none unless a route matches on owner
+        self._owners = owners
         # setup hints found at startup, sent with the first cycle and never again
         self._notices = list(notices or [])
         # one-shot by design, their absence next cycle is not a fix
@@ -327,15 +333,24 @@ class Agent:
                     for detector in self._monitoring_metric_detectors:
                         batch.events.extend(detector.detect(points))
 
+    def _with_owners(self, events: list[Event]) -> list[Event]:
+        if self._owners is None:
+            return events
+        try:
+            return self._owners.enrich(events)
+        except Exception as exc:  # noqa: BLE001 - owners only steer routing
+            log.warning("owner lookup failed: %s", exc)
+            return events
+
     def dispatch(self, events: list[Event]) -> int:
-        """Hand every event to every channel
+        """Hand every event to the channels its route picks, see channels/routing.py
 
         Returns the number of (event, channel) deliveries that actually went
         out this cycle.
         """
         delivered = 0
         for event in events:
-            for channel in self._channels:
+            for channel in self._router.channels_for(event):
                 try:
                     if channel.send(event):
                         delivered += 1
@@ -345,7 +360,8 @@ class Agent:
 
     def _resolve(self, present: set[str]) -> int:
         resolved = 0
-        for channel in self._channels:
+        # every channel, each one only resolves what it delivered itself
+        for channel in self._router:
             resolve = getattr(channel, "resolve_absent", None)
             if resolve is None:
                 continue
@@ -382,6 +398,7 @@ class Agent:
             except Exception as exc:  # noqa: BLE001 - the server must not break local dispatch
                 log.warning("api uplink failed: %s", exc)
                 complete = False
+        events = self._with_owners(events)
         delivered = self.dispatch(events)
         # a failed collector says nothing about what cleared, so no resolve that cycle
         if complete:

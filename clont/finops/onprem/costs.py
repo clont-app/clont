@@ -43,7 +43,7 @@ from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.core.registry import register
 from clont.finops.models import CostRecord, Recommendation
 from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate
-from clont.providers.onprem.inventory import Pool, SiteInventory
+from clont.providers.onprem.inventory import Pool, SiteInventory, vm_place
 from clont.providers.onprem.metrics import Usage
 from clont.providers.onprem.provider import OnPremProvider
 
@@ -113,6 +113,7 @@ class OnPremCostCollector:
                     resource_id=labels[vm.uid],
                     region=pool.key,
                     alias=self._provider.alias,
+                    place=vm_place(vm, pool),
                 ),
                 dimensions=shared
                 | {

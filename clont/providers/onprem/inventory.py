@@ -164,6 +164,8 @@ class Vm:
     # every datastore path a device backs onto: disks, cdrom isos, floppies, serial files
     # layoutEx leaves out a mounted iso, this doesn't
     device_files: tuple[str, ...] = ()
+    # inventory folder, e.g. "/dc1/vm/payments". none when the walk never reached a datacenter
+    folder: str | None = None
 
     @property
     def running(self) -> bool:
@@ -251,6 +253,14 @@ class Pool:
     @property
     def incomplete_vms(self) -> tuple[str, ...]:
         return tuple(vm.name for vm in self.vms if vm.incomplete)
+
+
+def vm_place(vm: Vm, pool: Pool | None) -> tuple[str, ...]:
+    """(folder, cluster) for alert routing, whichever is known. the datacenter's root vm
+    folder says nothing about an owner, so it is left out"""
+    folder = vm.folder if vm.folder and vm.folder.strip("/").count("/") > 1 else None
+    cluster = pool.name if pool is not None and pool.kind == "cluster" else None
+    return tuple(p for p in (folder, cluster) if p)
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,12 +529,16 @@ def build_site(
     per-object round trip, and no second traversal to maintain.
 
     `ancestry` is anything that carries a `parent` — folders and compute resources — and
-    is used for one thing only: naming the datacenter a pool sits in.
+    is used for two things: naming the datacenter a pool sits in, and a vm's folder path.
     """
     dc_of = _datacenter_index(ancestry or {}, datacenters or {})
+    folder_of = _folder_paths(ancestry or {}, datacenters or {})
     host_objects = {host_id: _host(host_id, props) for host_id, props in hosts.items()}
     host_names = {host_id: host.name for host_id, host in host_objects.items()}
-    vm_objects = {vm_id: _vm(vm_id, props, host_names) for vm_id, props in vms.items()}
+    vm_objects = {
+        vm_id: _vm(vm_id, props, host_names, folder_of.get(_text(props.get("parent"))))
+        for vm_id, props in vms.items()
+    }
     ds_objects = {
         ds_id: _seen_by(_datastore(ds_id, props), host_objects, vm_objects, props, vms)
         for ds_id, props in datastores.items()
@@ -681,6 +695,31 @@ def _datacenter_index(ancestry: Props, datacenters: Props) -> dict[str, str]:
     return index
 
 
+def _folder_paths(ancestry: Props, datacenters: Props) -> dict[str, str]:
+    """moref of a folder -> its inventory path, `/dc1/vm/payments`, govc style.
+
+    only nodes whose walk ends at a datacenter get one. a datacenter nested in folders of
+    its own is named alone, its parents are not part of the path
+    """
+    names = {dc_id: _text(props.get("name")) or dc_id for dc_id, props in datacenters.items()}
+    out: dict[str, str] = {}
+    for node_id in ancestry:
+        parts: list[str] = []
+        seen: set[str] = set()
+        current = node_id
+        while current and current not in seen:
+            seen.add(current)
+            if current in names:
+                out[node_id] = "/" + "/".join([names[current], *reversed(parts)])
+                break
+            props = ancestry.get(current)
+            if props is None:
+                break
+            parts.append(_text(props.get("name")) or current)
+            current = _text(props.get("parent"))
+    return out
+
+
 def _host(host_id: str, props: dict[str, object]) -> Host:
     name = _text(props.get("name")) or host_id
     # cores and memory are the divisors under every rate, so a host that will not say
@@ -720,7 +759,9 @@ def _datastore(ds_id: str, props: dict[str, object]) -> Datastore:
     )
 
 
-def _vm(vm_id: str, props: dict[str, object], host_names: dict[str, str]) -> Vm:
+def _vm(
+    vm_id: str, props: dict[str, object], host_names: dict[str, str], folder: str | None = None
+) -> Vm:
     name = _text(props.get("name")) or vm_id
     host = _text(props.get("runtime.host"))
     vcpu = _int(props.get("config.hardware.numCPU"))
@@ -754,6 +795,7 @@ def _vm(vm_id: str, props: dict[str, object], host_names: dict[str, str]) -> Vm:
         ),
         booted_at=_when(props.get("runtime.bootTime")),
         device_files=_device_files(props.get("config.hardware.device")),
+        folder=folder,
     )
 
 

@@ -285,3 +285,25 @@ channels:
   # remember what was already sent, so a restart doesn't re-alert every open
   # condition. unset = memory only
   state_file: /var/lib/clont/alert-state.json
+
+  # named extra channels, one slack/discord/telegram each, only reached by a route
+  # destinations:
+  #   payments:
+  #     slack: {webhook_url: https://hooks.slack.com/services/AAA/BBB/CCC}
+  #   ops-tg:
+  #     telegram: {bot_token: "123456:ABC-DEF...", chat_id: "-1009876543210"}
+
+  # who gets what. the log gets everything, a matching route sends only to its
+  # destinations (first match wins), no match goes to slack/discord/telegram above.
+  # match keys: kind, account, cloud, owner, place. strings or lists, globs ok
+  # routing:
+  #   owner_tags: [team, owner]     # owner = first non-blank of these tags, else the vm folder
+  #   routes:
+  #     - match: {kind: heartbeat}
+  #       to: [ops-tg]
+  #     - match: {owner: payments}
+  #       to: [payments]
+  #     - match: {account: prod, cloud: aws}
+  #       to: [payments, ops-tg]
+  #     - match: {place: "/dc1/vm/payments*"}
+  #       to: [payments]

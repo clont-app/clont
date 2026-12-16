@@ -409,6 +409,10 @@ collection, it logs and sends one notice per account on the first cycle with
 the three setup steps. no agents, no notice. without the lookup grants clont
 just says in the log which one is missing.
 
+`tag:GetResources` also feeds alert routing: when a route matches on `owner`,
+clont reads the owner tags (`channels.routing.owner_tags`) of every resource once
+an hour, per region. without it alerts still go out, just to the shared channels.
+
 stuff that will bite you:
 
 - **the bucket grant can't be automated.** clont finds the export but can only

@@ -57,6 +57,13 @@ def _parse_resource(data: Any) -> CloudResource | None:
         resource_id=data["resource_id"],
         region=data.get("region"),
         alias=data.get("alias"),
+        # routing reads these, a server reply without them routes by account only
+        tags=tuple(
+            (str(t[0]), str(t[1]))
+            for t in data.get("tags") or ()
+            if isinstance(t, (list, tuple)) and len(t) == 2
+        ),
+        place=tuple(str(p) for p in data.get("place") or () if isinstance(p, str)),
     )
 
 

@@ -34,8 +34,15 @@ def check(
         if val is not None
     ]
     accounts = ", ".join(c.aws) if c.aws else "none"
+    routed = ""
+    if c.channels.destinations:
+        routed = (
+            f" (+{len(c.channels.destinations)} destination(s) "
+            f"[{', '.join(c.channels.destinations)}], "
+            f"{len(c.channels.routing.routes)} route(s))"
+        )
     typer.echo(
         f"OK: {len(c.aws)} AWS account(s) [{accounts}]; "
-        f"channels: log{''.join('+' + n for n in enabled)}; "
+        f"channels: log{''.join('+' + n for n in enabled)}{routed}; "
         f"interval={c.interval_seconds}s; log_level={c.log_level}"
     )
