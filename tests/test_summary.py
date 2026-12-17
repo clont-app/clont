@@ -258,3 +258,10 @@ def test_report_says_so_when_nothing_was_configured():
 
     assert "no accounts configured" in report
     assert "no recoverable waste" not in report
+
+
+def test_text_and_report_link_the_repo():
+    # a forwarded report should say what made it
+    s = summarize(_batch())
+    for out in (render_text(s), render_report(s)):
+        assert "made with clont - https://github.com/clont-app/clont" in out

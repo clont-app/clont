@@ -230,8 +230,11 @@ def render_text(summary: ScanSummary) -> str:
     if summary.errors:
         lines += ["", f"errors: {len(summary.errors)} collector failure(s)"]
         lines += [f"  {e}" for e in summary.errors]
+    lines += ["", f"made with clont - {REPO_URL}"]
     return "\n".join(lines) + "\n"
 
+
+REPO_URL = "https://github.com/clont-app/clont"  # every forwarded report says what made it
 
 _WIDTH = 68
 _RULE = "=" * _WIDTH
@@ -345,6 +348,7 @@ def render_report(summary: ScanSummary) -> str:
         lines.append(f"  some rates are {pricing.BASE_REGION} approximations, not the resource's region.")
     lines += [
         "  reproduce: clont run --summary report.txt",
+        f"  made with clont - {REPO_URL}",
         _THIN,
     ]
     return "\n".join(lines) + "\n"
