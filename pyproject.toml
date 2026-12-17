@@ -33,6 +33,8 @@ vsphere = ["pyvmomi>=8.0"]
 # only the node read needs it. clont.finops.k8s.mapping stays importable without it, so the
 # match rules are testable with no cluster and no sdk
 k8s = ["kubernetes>=29"]
+# `clont demo` fakes an aws account with moto
+demo = ["moto[ec2,elbv2,sts]>=5"]
 
 [project.scripts]
 clont = "clont.cli.app:app"

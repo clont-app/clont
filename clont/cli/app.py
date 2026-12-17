@@ -14,6 +14,7 @@ import typer
 
 from clont import __version__
 from clont.cli import config as config_cmd
+from clont.cli.demo import demo as demo_cmd
 from clont.cli.run import run as run_cmd
 
 app = typer.Typer(
@@ -41,6 +42,9 @@ def _root(
 
 # The agent loop is the primary entry point (container ENTRYPOINT: `clont run`).
 app.command(name="run")(run_cmd)
+
+# a full report on fake aws + vsphere data, no creds needed
+app.command(name="demo")(demo_cmd)
 
 # Config validation - useful in CI or a k8s init container.
 app.add_typer(config_cmd.app, name="config")
