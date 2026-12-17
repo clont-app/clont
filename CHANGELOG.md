@@ -1,5 +1,15 @@
 # changelog
 
+## unreleased
+
+### features
+
+- `clont demo`: a full report on fake aws + vsphere data, offline, no creds.
+  `pip install 'clont[demo]'`
+- vcenter first run with no yaml: `CLONT_VSPHERE_HOST` / `_USER` / `_PASSWORD`, priced
+  off a default per-host rate card, and the report says so
+- reports end with a link to the repo
+
 ## 0.6.1
 
 ### install

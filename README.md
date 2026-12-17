@@ -65,6 +65,24 @@ where the others are stronger: kubecost goes deeper on per-namespace kubernetes
 cost, vantage and cloudzero have richer dashboards and billing views, and cloud
 custodian can fix things — clont only tells you.
 
+## try it
+
+no cloud, no vcenter — a full report on fake aws + vsphere data:
+
+```sh
+pip install 'clont[demo]' && clont demo
+```
+
+your own vcenter, no yaml (read-only user, default rate card until you write yours):
+
+```sh
+pip install 'clont[vsphere]'
+CLONT_VSPHERE_HOST=vc.example.com CLONT_VSPHERE_USER=clont-ro@vsphere.local \
+CLONT_VSPHERE_PASSWORD=... clont run --once --summary -
+```
+
+self-signed cert: add `CLONT_VSPHERE_INSECURE=1`, or `CLONT_VSPHERE_CA_BUNDLE=ca.pem`.
+
 ## install
 
 ### before you install: aws first
