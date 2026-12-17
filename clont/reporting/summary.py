@@ -99,6 +99,8 @@ class ScanSummary:
     errors: list[str] = field(default_factory=list)
     # at least one savings figure was priced outside its resource's region
     approximate_pricing: bool = False
+    # onprem sites priced off the built-in per-host card, not the operator's numbers
+    default_card_sites: list[str] = field(default_factory=list)
 
     @property
     def critical_events(self) -> int:
@@ -111,6 +113,7 @@ def summarize(
     accounts: list[str] | None = None,
     duration_seconds: float = 0.0,
     generated_at: datetime | None = None,
+    default_card_sites: list[str] | None = None,
 ) -> ScanSummary:
     """Roll `batch` up into a `ScanSummary`."""
     severity: Counter[str] = Counter(e.severity.value for e in batch.events)
@@ -182,6 +185,7 @@ def summarize(
             ServiceSpend(service=svc, currency=cur, amount=amt) for (svc, cur), amt in top
         ],
         errors=list(batch.errors),
+        default_card_sites=list(default_card_sites or []),
     )
 
 
@@ -230,6 +234,12 @@ def render_text(summary: ScanSummary) -> str:
     if summary.errors:
         lines += ["", f"errors: {len(summary.errors)} collector failure(s)"]
         lines += [f"  {e}" for e in summary.errors]
+    if summary.default_card_sites:
+        lines += [
+            "",
+            f"note: {', '.join(summary.default_card_sites)} priced with the default "
+            "rate card, not your real costs",
+        ]
     lines += ["", f"made with clont - {REPO_URL}"]
     return "\n".join(lines) + "\n"
 
@@ -346,6 +356,9 @@ def render_report(summary: ScanSummary) -> str:
     ]
     if summary.approximate_pricing:
         lines.append(f"  some rates are {pricing.BASE_REGION} approximations, not the resource's region.")
+    if summary.default_card_sites:
+        lines.append(f"  {', '.join(summary.default_card_sites)}: default rate-card prices, not your")
+        lines.append("  real costs - write a rate_card in clont.yaml for real numbers.")
     lines += [
         "  reproduce: clont run --summary report.txt",
         f"  made with clont - {REPO_URL}",

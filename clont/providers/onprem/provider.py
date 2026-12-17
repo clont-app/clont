@@ -89,6 +89,10 @@ class OnPremProvider:
     @property
     def site(self) -> OnPremSite:
         """The rate cards for this site — what prices whatever the pass finds."""
+        if self._site.default_card and self._last is not None:
+            # the built-in card is per host, so it scales with what the last pass found
+            pools = self._last[1].pools
+            return self._site.sized({pool.key: len(pool.hosts) for pool in pools})
         return self._site
 
     def authenticate(self) -> None:

@@ -31,6 +31,19 @@ def _resolve_format(fmt: str | None, output: str) -> SummaryFormat:
     return SummaryFormat.TEXT
 
 
+DEFAULT_CARD_NOTE = "default rate-card prices, not your real costs"
+
+
+def _accounts(settings: cfg.Config) -> list[str]:
+    """aliases for the summary. a site on the built-in card says so next to its name"""
+    onprem = [
+        f"{alias} ({DEFAULT_CARD_NOTE})" if site.default_card else alias
+        for alias, site in settings.onprem.items()
+    ]
+    # onprem sites count too, else an iron-only scan reports "no accounts"
+    return [*settings.aws, *onprem]
+
+
 def _write(output: str, text: str) -> None:
     """Write to `output` ('-' is stdout), atomically so a failure mid-write
     never leaves a half-written summary behind."""
@@ -90,14 +103,22 @@ def run(
         # the ad-hoc scan is the one caller that must see today's numbers, so it
         # pays for a full refresh instead of reusing the daemon's cadence cache
         batch, _delivered = agent.run_cycle(force=True)
+        defaulted = [alias for alias, site in settings.onprem.items() if site.default_card]
         report = summarize(
             batch,
-            # onprem sites count too, else an iron-only scan reports "no accounts"
-            accounts=[*settings.aws, *settings.onprem],
+            accounts=_accounts(settings),
             duration_seconds=time.monotonic() - started,
             generated_at=generated_at,
+            default_card_sites=defaulted,
         )
         _write(summary, render(report, summary_format))
+        if defaulted:
+            # stderr, so a piped summary stays clean
+            typer.echo(
+                f"note: {', '.join(defaulted)} priced with {DEFAULT_CARD_NOTE}; "
+                "write a rate_card in clont.yaml for real numbers",
+                err=True,
+            )
         if summary != "-":
             typer.echo(
                 f"scanned {len(report.accounts)} account(s): {report.events} event(s) "

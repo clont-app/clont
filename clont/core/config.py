@@ -22,14 +22,23 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+from clont.core.errors import ConfigError
 from clont.core.logging import LEVEL_NAMES, get_logger
 from clont.events.models import EventSeverity
-from clont.finops.onprem.config import OnPremSite
+from clont.finops.onprem.config import InventoryConfig, OnPremSite
 from clont.providers.k8s.config import KubernetesCluster
 
 log = get_logger("clont.config")
 
 DEFAULT_CONFIG_PATH = "clont.yaml"
+
+# a vcenter first run with no yaml. the password stays in the env, read at use time
+VSPHERE_HOST_ENV = "CLONT_VSPHERE_HOST"
+VSPHERE_USER_ENV = "CLONT_VSPHERE_USER"
+VSPHERE_PASSWORD_ENV = "CLONT_VSPHERE_PASSWORD"
+VSPHERE_INSECURE_ENV = "CLONT_VSPHERE_INSECURE"    # self-signed lab cert, 1/true
+VSPHERE_CA_BUNDLE_ENV = "CLONT_VSPHERE_CA_BUNDLE"  # pem for a private ca
+ENV_SITE_ALIAS = "vcenter"
 
 
 class _Model(BaseModel):
@@ -592,6 +601,47 @@ def ensure() -> Path:
     return path
 
 
+def vsphere_from_env() -> OnPremSite | None:
+    """one site from CLONT_VSPHERE_*, default rate card. none when the host is unset"""
+    host = os.environ.get(VSPHERE_HOST_ENV, "").strip()
+    if not host:
+        return None
+    user = os.environ.get(VSPHERE_USER_ENV, "").strip()
+    missing = [
+        name
+        for name, value in (
+            (VSPHERE_USER_ENV, user),
+            (VSPHERE_PASSWORD_ENV, os.environ.get(VSPHERE_PASSWORD_ENV, "")),
+        )
+        if not value
+    ]
+    if missing:
+        raise ConfigError(f"{VSPHERE_HOST_ENV} is set but {', '.join(missing)} is not")
+    insecure = os.environ.get(VSPHERE_INSECURE_ENV, "").strip().lower() in ("1", "true", "yes")
+    inventory = InventoryConfig(
+        endpoint=host,
+        username=user,
+        password_env=VSPHERE_PASSWORD_ENV,  # never copied into the config
+        verify_ssl=not insecure,
+        ca_bundle=os.environ.get(VSPHERE_CA_BUNDLE_ENV) or None,
+    )
+    return OnPremSite.with_default_card(inventory)
+
+
 def load() -> Config:
-    """Load and validate the configuration from YAML"""
-    return Config()
+    """Load and validate the configuration from YAML, plus a vcenter from env if no onprem"""
+    config = Config()
+    if not os.environ.get(VSPHERE_HOST_ENV, "").strip():
+        return config
+    if config.onprem:
+        log.info("onprem is set in %s, %s and friends ignored", config_path(), VSPHERE_HOST_ENV)
+        return config
+    site = vsphere_from_env()
+    log.warning(
+        "onprem.%s from %s at %s: priced with the default rate card, not your real costs",
+        ENV_SITE_ALIAS,
+        VSPHERE_HOST_ENV,
+        site.inventory.endpoint,
+    )
+    # init wins over yaml, and yaml has no onprem to clash with
+    return Config(onprem={ENV_SITE_ALIAS: site})

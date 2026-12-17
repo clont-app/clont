@@ -34,12 +34,22 @@ import os
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from clont.core.errors import ConfigError
 from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, pool_monthly
 
 _HARDWARE = ("hardware_amortization", "hardware_capex")
+
+# one 2-socket host a month, a round guess for a site nobody priced yet (env first run)
+# never a measurement: anything priced off it says so in the output
+DEFAULT_HOST_CARD = {
+    "hardware_capex": Decimal(24000),
+    "lifetime_months": Decimal(60),
+    "power_and_cooling": Decimal(100),
+    "rack_and_network": Decimal(75),
+    "licenses": Decimal(360),  # vsphere per-core subscription, ~32 cores
+}
 
 
 class _Model(BaseModel):
@@ -71,6 +81,15 @@ class RateCard(_Model):
                 if key not in self.lines():
                     merged.pop(key, None)
         return RateCard(**merged)
+
+    def times(self, count: int) -> RateCard:
+        """n of this card. a lifetime is a duration, not a cost, so it stays"""
+        return RateCard(
+            **{
+                key: value if key == "lifetime_months" else value * count
+                for key, value in self.lines().items()
+            }
+        )
 
 
 class Weights(_Model):
@@ -156,6 +175,31 @@ class OnPremSite(_Model):
     rate_card: RateCard = Field(default_factory=RateCard)
     weights: Weights = Field(default_factory=Weights)
     clusters: dict[str, ClusterConfig] = Field(default_factory=dict)
+    # set only by `with_default_card`, never from yaml: rate_card is one host's guess
+    _per_host: bool = PrivateAttr(default=False)
+
+    @classmethod
+    def with_default_card(cls, inventory: InventoryConfig) -> OnPremSite:
+        """a site with no card of its own, priced at DEFAULT_HOST_CARD per host"""
+        site = cls(inventory=inventory, rate_card=RateCard(**DEFAULT_HOST_CARD))
+        site._per_host = True
+        return site
+
+    @property
+    def default_card(self) -> bool:
+        """priced off the built-in guess, not the operator's numbers"""
+        return self._per_host
+
+    def sized(self, hosts: dict[str, int]) -> OnPremSite:
+        """the per-host default card times each pool's host count. as-is for a real card"""
+        if not self._per_host:
+            return self
+        clusters = {
+            key: ClusterConfig(rate_card=self.rate_card.times(count))
+            for key, count in hosts.items()
+            if count > 0
+        }
+        return self.model_copy(update={"clusters": clusters})
 
     def pool(self, cluster: str) -> dict[str, dict[str, Decimal]]:
         """The flat card + weights for one cluster, ready for `allocate()`.
@@ -200,6 +244,7 @@ class OnPremSite(_Model):
 __all__ = [
     "CAPEX_LINES",
     "COST_LINES",
+    "DEFAULT_HOST_CARD",
     "ClusterConfig",
     "InventoryConfig",
     "OnPremSite",
