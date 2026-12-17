@@ -61,7 +61,7 @@ aws:
 # onprem:
 #   dc1:
 #     inventory:
-#       kind: vsphere              # libvirt/proxmox join here later
+#       kind: vsphere              # or proxmox
 #       endpoint: vc1.dc1.local    # host only, no scheme
 #       username: clont-ro@vsphere.local
 #       password_env: DC1_VSPHERE_PASSWORD

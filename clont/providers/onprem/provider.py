@@ -9,6 +9,9 @@ The mapping that makes on-prem fit a cloud-shaped interface:
 | `regions()` | the pools, i.e. clusters and standalone hosts |
 | `client(service)` | a backend session; `"inventory"` is the only service there is |
 
+On proxmox (`kind: proxmox`) the same table holds: `account_id` is a uuid derived from the
+cluster name and its nodes, and the one pool is the cluster, or the node standing alone.
+
 It carries the whole site config, rate cards included, the same way `AWSProvider.cur`
 carries a billing location: the collector gets handed a provider and nothing else, so
 anything it needs to price what it finds has to be reachable from here.
@@ -42,12 +45,16 @@ from clont.core.models import Cloud
 from clont.finops.guests import GuestStorage
 from clont.finops.onprem.config import InventoryConfig, OnPremSite
 from clont.providers.onprem.inventory import SiteInventory
+from clont.providers.onprem.proxmox import ROLE as PROXMOX_ROLE
+from clont.providers.onprem.proxmox import ProxmoxInventory
 from clont.providers.onprem.vsphere import BROWSE_GRANT, VsphereInventory
 
 log = get_logger("clont.providers.onprem")
 
 PASS_TTL_SECONDS = 300
 INVENTORY = "inventory"
+
+Session = VsphereInventory | ProxmoxInventory
 
 
 class OnPremProvider:
@@ -64,7 +71,7 @@ class OnPremProvider:
         if site.inventory is None:
             raise ConfigError(f"onprem.{alias} has no inventory block, nothing to read")
         self.alias = alias
-        self.account_id: str | None = None  # vcenter instance uuid, set in authenticate()
+        self.account_id: str | None = None  # backend's own id, set in authenticate()
         self._site = site
         self._config: InventoryConfig = site.inventory
         self._ttl = pass_ttl_seconds
@@ -164,7 +171,7 @@ class OnPremProvider:
         self._peer_pass = (self._clock(), site)
         return site
 
-    def _check_browse(self, session: VsphereInventory) -> None:
+    def _check_browse(self, session: Session) -> None:
         """Ask once per run whether the login may browse, warn once if not."""
         if self._browse_checked:
             return
@@ -271,10 +278,12 @@ class OnPremProvider:
         except Exception as exc:  # noqa: BLE001 - pyvmomi faults are only importable with the extra
             if "NoPermission" not in type(exc).__name__:
                 raise
-            return [f"{self._config.username}: the Read-Only role on the vcenter root"]
+            return [f"{self._config.username}: {self._role_hint()}"]
         if not site.pools:
             # the login worked and nothing came back, so the role is granted on some child
             # object instead of the root folder — propagating it is the fix
+            if self._config.kind == "proxmox":
+                return [f"{self._config.username}: no node is visible, {self._role_hint()}"]
             return [f"{self._config.username}: no cluster or host is visible"]
         if self._browse_skip:
             # optional, gc only. the rest of the pass is whole without it
@@ -284,7 +293,22 @@ class OnPremProvider:
             ]
         return []
 
-    def _session(self) -> VsphereInventory:
+    def _role_hint(self) -> str:
+        if self._config.kind == "proxmox":
+            # a token made with --privsep 1 holds none of its user's grants
+            return f"the {PROXMOX_ROLE} role on / (propagate), or a token with --privsep 0"
+        return "the Read-Only role on the vcenter root"
+
+    def _session(self) -> Session:
+        if self._config.kind == "proxmox":
+            return ProxmoxInventory(
+                self._config.endpoint,
+                self._config.username,
+                self._config.secret(),
+                port=self._config.port,
+                verify_ssl=self._config.verify_ssl,
+                ca_bundle=self._config.ca_bundle,
+            )
         if self._config.kind != "vsphere":
             raise ConfigError(f"unsupported on-prem inventory kind {self._config.kind!r}")
         return VsphereInventory(
