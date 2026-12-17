@@ -1,5 +1,12 @@
 # changelog
 
+## unreleased
+
+### features
+
+- proxmox ve as an on-prem backend: `inventory.kind: proxmox`, read over the rest api
+  with a `PVEAuditor` token, priced and checked for waste like a vcenter site
+
 ## 0.6.2
 
 ### features

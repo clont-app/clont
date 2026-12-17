@@ -40,6 +40,8 @@ from clont.core.errors import ConfigError
 from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, pool_monthly
 
 _HARDWARE = ("hardware_amortization", "hardware_capex")
+# where each backend answers when the config names no port
+DEFAULT_PORTS = {"vsphere": 443, "proxmox": 8006}
 
 # one 2-socket host a month, a round guess for a site nobody priced yet (env first run)
 # never a measurement: anything priced off it says so in the output
@@ -127,12 +129,12 @@ class InventoryConfig(_Model):
     so a stale inline password can never shadow the env one.
     """
 
-    kind: Literal["vsphere"] = "vsphere"  # libvirt/proxmox join here, same pools out
-    endpoint: str                          # vcenter host, no scheme
-    username: str                          # the read-only role's account
-    password: str | None = None
+    kind: Literal["vsphere", "proxmox"] = "vsphere"  # libvirt joins here, same pools out
+    endpoint: str                          # vcenter / proxmox host, no scheme
+    username: str                          # read-only account, `user@realm!id` is a pve token
+    password: str | None = None            # or the pve token secret
     password_env: str | None = None
-    port: int = Field(default=443, gt=0, lt=65536)
+    port: int = Field(default=443, gt=0, lt=65536)  # 8006 when kind is proxmox
     verify_ssl: bool = True                # a self-signed lab cert is the operator's call
     ca_bundle: str | None = None           # pem for a private ca, instead of turning tls off
     # trailing window the perf pass asks for. 0 reads no counters at all, and then every
@@ -145,6 +147,14 @@ class InventoryConfig(_Model):
     # cns container cluster id -> the `kubernetes:` cluster name it is. the only proof
     # `cns-leftover` takes, map an id only if no other cluster runs with it
     cns_clusters: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _port_per_kind(cls, data: object) -> object:
+        # the field default is vsphere's, so only proxmox needs filling in
+        if isinstance(data, dict) and data.get("kind") == "proxmox" and data.get("port") is None:
+            return {**data, "port": DEFAULT_PORTS["proxmox"]}
+        return data
 
     @model_validator(mode="after")
     def _one_password_source(self) -> InventoryConfig:
@@ -160,7 +170,7 @@ class InventoryConfig(_Model):
             return self.password
         value = os.environ.get(self.password_env or "", "")
         if not value:
-            raise ConfigError(f"{self.password_env} is not set, no vsphere password")
+            raise ConfigError(f"{self.password_env} is not set, no {self.kind} password")
         return value
 
 

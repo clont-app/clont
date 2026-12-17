@@ -321,6 +321,46 @@ in it is a secret** — on kubernetes put the whole yaml in a Secret and point
 - **`finops.budgets`** — monthly ceilings work here too; `account:` takes a site
   alias.
 
+## proxmox ve instead of vcenter
+
+same steps, a different `inventory:` block. nothing extra to install — the
+proxmox reader is plain https, `pip install clont` is enough (add `[k8s]` for
+clusters).
+
+a read-only api token, on any node:
+
+```sh
+pveum user add clont@pve
+pveum acl modify / -user clont@pve -role PVEAuditor
+pveum user token add clont@pve ro --privsep 0   # prints the secret once
+```
+
+`--privsep 0` lets the token use the user's `PVEAuditor` grant. with
+`--privsep 1` it holds nothing until you grant the token itself the role.
+
+```yaml
+onprem:
+  lab:
+    inventory:
+      kind: proxmox
+      endpoint: pve-1.lab.local        # any node of the cluster, no https://
+      username: clont@pve!ro           # user@realm!tokenid, the `!` makes it a token
+      password_env: LAB_PVE_TOKEN      # the token secret
+      ca_bundle: /path/to/pve-ca.pem   # /etc/pve/pve-root-ca.pem on a node
+      usage_window_days: 14
+    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}
+```
+
+- port defaults to 8006. a plain user (`clont@pve`, no `!`) works too, with its
+  password — clont then logs in for a ticket, the only non-get it makes.
+- the cluster is one pool, a node on its own is its own. an offline node still
+  counts, as a powered-off host.
+- a shared storage (ceph, nfs) is one datastore, `local-lvm` is one per node.
+  storages that can't hold guest disks (iso/backup only) aren't counted.
+- usage comes from each guest's rrd (week or month series), so idle/rightsize
+  work. snapshots are found, but proxmox doesn't say their size.
+- not on proxmox yet: datastore gc (orphaned disks), template clone history, cns.
+
 ## both aws and your own iron
 
 one release handles both. `aws:`, `onprem:` and `kubernetes:` are independent
