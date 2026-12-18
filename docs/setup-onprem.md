@@ -361,6 +361,23 @@ onprem:
   work. snapshots are found, but proxmox doesn't say their size.
 - not on proxmox yet: datastore gc (orphaned disks), template clone history, cns.
 
+**owners from tags and pools.** proxmox tags have no key, so clont splits each
+on a known key and a `-_.+:=` separator: `owner-alice` is owner=alice,
+`cost-center-42` is cost-center=42 (the longest key wins). a tag with no known
+key (`web`) stays on the resource but is no showback dimension. the guest's pool
+is `pool=<name>` and its tenant: routing takes the owner tag, then the pool, then
+the cluster. the keys are `inventory.tag_keys`, default `[owner, team, env,
+environment, cost-center, costcenter, app, project]`; set your own when your
+tags say `squad-x`:
+
+```yaml
+    inventory:
+      kind: proxmox
+      tag_keys: [squad, env, cost-center]
+finops:
+  required_tags: [squad, pool]    # showback per squad and per pool, untagged named
+```
+
 ## both aws and your own iron
 
 one release handles both. `aws:`, `onprem:` and `kubernetes:` are independent

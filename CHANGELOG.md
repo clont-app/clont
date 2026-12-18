@@ -1,5 +1,15 @@
 # changelog
 
+## unreleased
+
+### features
+
+- proxmox owners: guest tags (`owner-alice;env-prod`) are split into key/value on a
+  key list (`inventory.tag_keys`), the pool becomes `pool`, and both ride on every cost
+  record and finding. alerts route by owner tag, then pool, then cluster. showback by
+  `required_tags` now covers proxmox spend, with the untagged share named — so with
+  `required_tags` set, an untagged proxmox site can raise the showback warn
+
 ## 0.6.3
 
 ### features

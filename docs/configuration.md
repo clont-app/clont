@@ -89,14 +89,17 @@ with the rest. it only gives up if *no* account authenticates.
   this only prices the ones that differ. two datacenters behind one vcenter can
   each hold a `prod` cluster, so `DC0/prod` is accepted as a key.
 - `inventory` (map, default `null`) — where to read the site:
-  `kind` (`vsphere`), `endpoint` (host, no scheme), `username`, exactly one of
+  `kind` (`vsphere` or `proxmox`), `endpoint` (host, no scheme), `username`, exactly one of
   `password` / `password_env`, `port` (default `443`), `verify_ssl` (default
   `true`), `ca_bundle` (a private ca, instead of turning tls off) and
   `usage_window_days` (default `14`, max `30` — `0` reads no perf counters, and
   then every vm is billed what it reserved with no idle / rightsize advice) and
   `browse` (default `true` — the daily waste pass lists vmdk/vmx files for
   datastore gc, which needs `Datastore.Browse`; without the grant it warns and the
-  storage gap stays a size, `false` skips the browse tasks) and `cns_clusters`
+  storage gap stays a size, `false` skips the browse tasks), `tag_keys` (proxmox
+  only, default `[owner, team, env, environment, cost-center, costcenter, app,
+  project]` — the keys a flat guest tag is split on, `owner-alice` -> owner=alice,
+  see [setup-onprem.md](setup-onprem.md#proxmox-ve-instead-of-vcenter)) and `cns_clusters`
   (cns container cluster id -> `kubernetes:` cluster name, required for
   `cns-leftover`: map an id only if no other cluster runs with it, clont can't
   tell two clusters with one csi `cluster-id` apart). every other `onprem:` site
@@ -324,7 +327,8 @@ match keys:
 - `owner` — the owner tag value, else on own iron the last path segment of the
   resource's first place (its vm folder or cluster), so `/dc1/vm/payments` is
   owner `payments`.
-- `place` — vm folder path or cluster name, holds if any of them matches.
+- `place` — vm folder path, `pool/<name>` (proxmox) or cluster name, holds if any
+  of them matches.
 
 where the owner comes from:
 
@@ -339,6 +343,9 @@ where the owner comes from:
   root vm folder is left out) and its cluster. host and datastore findings get
   the cluster only, site-wide ones nothing. vsphere tags and custom attributes
   are not read.
+- **proxmox** — the guest's tags, split on `inventory.tag_keys` (`owner-alice` is
+  owner=alice), and its pool: `place` is `pool/<name>` then the cluster, so with
+  no owner tag the pool is the owner. read off the same api row, no extra call.
 
 ```yaml
 channels:

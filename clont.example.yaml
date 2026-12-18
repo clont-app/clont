@@ -70,6 +70,7 @@ aws:
 #                                  # at what they reserved and no idle/rightsize advice
 #       browse: true               # datastore gc, needs Datastore.Browse; false = no browse tasks
 #       cns_clusters: {}           # cns cluster id -> `kubernetes:` name, the proof cns-leftover needs
+#       # tag_keys: [owner, team, env, cost-center]   # proxmox: `owner-alice` -> owner=alice
 #       # ca_bundle: /etc/clont/vcenter-ca.pem   # a private ca, instead of turning tls off
 #     rate_card:
 #       power_and_cooling: 3400    # or measured per chassis, later
