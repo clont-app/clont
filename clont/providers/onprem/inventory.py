@@ -172,6 +172,8 @@ class Vm:
     tags: tuple[tuple[str, str], ...] | None = None
     # proxmox pool / vsphere resource pool, the tenant line operators already keep
     pool: str | None = None
+    # when it was made, where the hypervisor says: proxmox qemu's `meta`
+    created: datetime | None = None
 
     @property
     def running(self) -> bool:

@@ -151,6 +151,9 @@ class InventoryConfig(_Model):
     # proxmox tags are flat (`team-web`), so these are the keys a tag is split on. a tag
     # with no known key stays whole, a pool always becomes `pool=<name>`
     tag_keys: list[str] = Field(default_factory=lambda: list(DEFAULT_TAG_KEYS))
+    # proxmox storages a cluster clont doesn't read also reaches: what no guest here points
+    # at there may be that cluster's, so they get no leftover verdict
+    shared_storages: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod

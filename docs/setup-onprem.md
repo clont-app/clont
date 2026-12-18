@@ -393,10 +393,35 @@ volume of a guest that is locked, named by a running task, on an offline node
 or whose config didn't read, a linked clone's base, a replication job's copy on
 its target node. the report keeps no create time (nor do ceph rbd and zfs), so
 the age is how long clont has seen nothing point at a volume: the daemon
-remembers, a one-shot run (or the first week after a restart) judges nothing. a
-volume on shared storage carries a doubt: a guest of another cluster may use it.
+remembers, a one-shot run (or the first week after a restart) judges nothing.
 an `unusedN` a snapshot still names says which snapshot: pve frees it only once
 that snapshot is gone. no finding says delete; each says what to check first.
+
+**shared storage and other clusters.** a pve cluster only knows its own guests,
+so a lun, nfs export or ceph pool a second cluster also uses shows that cluster's
+disks as orphans. clont handles it three ways:
+
+- configure the other cluster as another `onprem:` site. its guests' disks on a
+  storage both reach count as live. the storages are matched by what they point at,
+  not by name: server and export for nfs/cifs/glusterfs, portal and target for
+  iscsi, the lun's wwid and vg for lvm on it, monitors and pool for an external
+  ceph. a peer site that can't be read puts `low confidence: site X wasn't read`
+  on every finding on shared storage.
+- a cluster clont doesn't read: list the storage, and it isn't judged at all —
+  its volumes count as live.
+
+  ```yaml
+  inventory:
+    kind: proxmox
+    shared_storages: [san]   # storage ids as in storage.cfg
+  ```
+- otherwise every leftover on shared storage carries the doubt that a guest of
+  another cluster may use it.
+
+a vmid can be reused: delete guest 195, keep its disk on a storage the delete
+didn't reach, and a new guest 195 seems to own it. qemu writes a guest's create
+time into its config (`meta: ctime`), so a volume clont saw before its guest was
+made says the vmid was likely reused (lxc keeps no create time, so no doubt there).
 
 **owners from tags and pools.** proxmox tags have no key, so clont splits each
 on a known key and a `-_.+:=` separator: `owner-alice` is owner=alice,

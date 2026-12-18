@@ -164,8 +164,14 @@ class OnPremWasteCollector:
         findings: list[Finding] = []
         priced: list[tuple[Pool, dict]] = []
         ds_rates: dict[str, tuple[str, Decimal]] = {}
+        peers = self._peers()
         verdict = volumes.judge(
-            site, self._tuning, now, getattr(self._provider, "volume_seen", None)
+            site,
+            self._tuning,
+            now,
+            getattr(self._provider, "volume_seen", None),
+            peers=peers,
+            declared=self._shared_storages(),
         )
         for pool in site.pools:
             try:
@@ -219,7 +225,7 @@ class OnPremWasteCollector:
                     now=now,
                     ds_rates=ds_rates,
                     cns_clusters=self._cns_clusters(),
-                    peers=self._peers(),
+                    peers=peers,
                     leftovers=verdict,
                 )
             )
@@ -253,6 +259,10 @@ class OnPremWasteCollector:
     def _peers(self) -> list[gc.Peer]:
         ask = getattr(self._provider, "peer_sites", None)
         return [gc.Peer(alias, inv) for alias, inv in ask()] if callable(ask) else []
+
+    def _shared_storages(self) -> list[str]:
+        inventory = getattr(self._provider.site, "inventory", None)
+        return list(getattr(inventory, "shared_storages", None) or [])
 
     def _cns_clusters(self) -> dict[str, str]:
         inventory = getattr(self._provider.site, "inventory", None)

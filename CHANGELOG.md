@@ -15,6 +15,12 @@
   zfs are listed off the node report with PVEAuditor, ceph rbd isn't judged (pve lists
   its guest volumes only to a token that may change them) and clont says so. an
   `unusedN` a snapshot still holds names that snapshot
+- proxmox clean-up cautions: a storage two clusters reach is matched across `onprem:`
+  sites by what it points at (nfs export, iscsi target, the lun's wwid), so the other
+  cluster's disks count as live; a peer that isn't read lowers confidence on shared
+  storage. `inventory.shared_storages` takes a storage clont can't see the other side of
+  out of judging. a volume older than its qemu guest's create time says the vmid was
+  likely reused
 
 ## 0.6.3
 

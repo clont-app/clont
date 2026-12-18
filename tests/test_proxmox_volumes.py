@@ -80,7 +80,7 @@ PVE_2_ZFS = [
     "tank                     3.1G  96.4G    96K  /tank",
     "tank/subvol-170-disk-0   3.0G  5.00G   3.0G  /tank/subvol-170-disk-0",  # orphan ct disk
 ]
-GUEST_PATHS = ("/vms", "/vms/150", "/vms/152", "/vms/160", "/vms/170")
+GUEST_PATHS = ("/vms", "/vms/150", "/vms/152", "/vms/160", "/vms/170", "/vms/191", "/vms/400")
 
 
 def leftover_api():
@@ -631,3 +631,162 @@ def test_the_storage_gap_does_not_price_a_listed_leftover_twice(fake):
     assert with_rows.listed == Decimal(63) == sum(row.size_gib for row in found.leftovers)
     assert with_rows.unexplained == without.unexplained - 63
     assert "orphan-volume / stray-volume" in with_rows.listed_credit
+
+
+# --- clean-up cautions ---------------------------------------------------------------
+
+SAN_WWID = "36001405aabbccdd0011"
+SAN_URL = f"lvm://{SAN_WWID}/san"
+
+
+def with_san(fake):
+    """a thick lvm on an iscsi lun every node sees: vm-400 is no guest of this cluster,
+    vm-191 nobody's"""
+    for node in ("pve-1", "pve-2"):
+        fake.data[f"/nodes/{node}/storage"].append(
+            storage("san", "lvm", "images", 500, 40, shared=1)
+        )
+        for line in ("  vm-400-disk-0 san -wi-a----- 4.00g", "  vm-191-disk-0 san -wi------- 2.00g"):
+            add_lv(fake, node, line)
+    fake.data["/nodes/pve-1/storage/san/content"] = []
+    fake.data["/storage"] += [
+        {"storage": "san", "type": "lvm", "vgname": "san", "shared": 1,
+         "base": f"san-lun:0.0.0.scsi-{SAN_WWID}"},
+        {"storage": "san-lun", "type": "iscsi", "portal": "192.168.10.31",
+         "target": "iqn.2026-12.lab:san"},
+    ]
+
+
+def peer(url=SAN_URL, vmids=(400,)):
+    from clont.finops.onprem.gc import Peer
+    from clont.providers.onprem.inventory import Datastore, SiteInventory, Vm
+
+    ds = Datastore(uid="storage/san", name="san", capacity_gib=Decimal(500),
+                   free_gib=Decimal(460), provisioned_gib=Decimal(40), kind="lvm", url=url)
+    vms = tuple(
+        Vm(uid=f"qemu/{v}", name=f"other-{v}", host="pve-4", powered_on=True, template=False,
+           vcpu=1, ram_gib=Decimal(1), disk_gib=Decimal(4), committed_gib=Decimal(4))
+        for v in vmids
+    )
+    return Peer("other", SiteInventory(pools=(), orphan_vms=vms, datastores=(ds,)))
+
+
+def shared_verdict(fake, **kw):
+    site = browse(fake)
+    now = datetime.now(UTC)
+    memory: dict = {}
+    volumes.judge(site, FinOpsTuning(), now - timedelta(days=30), memory, **kw)
+    return volumes.judge(site, FinOpsTuning(), now, memory, **kw), site
+
+
+@pytest.mark.parametrize(("row", "url"), [
+    ({"type": "nfs", "server": "NAS1.lab", "export": "/export/pve/"}, "nfs://nas1.lab/export/pve"),
+    ({"type": "cifs", "server": "nas1", "share": "vms"}, "cifs://nas1/vms"),
+    ({"type": "iscsi", "portal": "10.0.0.5", "target": "iqn.x:t"}, "iscsi://10.0.0.5/iqn.x:t"),
+    ({"type": "rbd", "monhost": "10.0.0.3 10.0.0.1;10.0.0.2", "pool": "vms"},
+     "rbd://10.0.0.1,10.0.0.2,10.0.0.3/vms"),
+    ({"type": "rbd", "pool": "rbd"}, None),  # hyperconverged: no monitors in the config
+    ({"type": "lvm", "vgname": "san", "base": f"san-lun:0.0.0.scsi-{SAN_WWID}"}, SAN_URL),
+    ({"type": "lvm", "vgname": "vg0"}, "lvm:///vg0"),
+    ({"type": "dir", "path": "/mnt/shared"}, None),
+])
+def test_a_shared_storage_is_known_by_where_it_lives(row, url):
+    from clont.providers.onprem.proxmox import _storage_id
+
+    assert _storage_id(row, {}) == url
+
+
+def test_the_shared_lvm_is_read_off_the_report_and_named_by_its_lun(fake):
+    with_san(fake)
+    site = browse(fake)
+    san = next(ds for ds in site.datastores if ds.name == "san")
+    assert san.url == SAN_URL and san.uid in site.volumes.listed
+    # local storages carry no identity, nobody else reaches them
+    assert all(ds.url is None for ds in site.datastores if ds.name != "san")
+
+
+def test_alone_a_peer_s_disk_on_shared_storage_reads_as_an_orphan_with_a_doubt(fake):
+    with_san(fake)
+    found, _ = shared_verdict(fake)
+    rows = {r.volid: r for r in found.leftovers if r.datastore.name == "san"}
+    assert set(rows) == {"san:vm-400-disk-0", "san:vm-191-disk-0"}
+    assert all(volumes.SHARED_DOUBT in r.doubts for r in rows.values())
+
+
+def test_a_peer_that_reaches_the_storage_keeps_its_guests_disks_live(fake):
+    with_san(fake)
+    found, _ = shared_verdict(fake, peers=[peer()])
+    rows = {r.volid: r for r in found.leftovers if r.datastore.name == "san"}
+    # 400 is the other cluster's guest, 191 is still nobody's
+    assert set(rows) == {"san:vm-191-disk-0"}
+    assert rows["san:vm-191-disk-0"].doubts == (volumes.SHARED_DOUBT,)
+
+
+def test_a_peer_on_another_storage_changes_nothing(fake):
+    with_san(fake)
+    found, _ = shared_verdict(fake, peers=[peer(url="lvm://other-lun/san")])
+    assert "san:vm-400-disk-0" in {r.volid for r in found.leftovers}
+
+
+def test_a_peer_that_wasn_t_read_is_a_doubt_on_every_shared_verdict(fake):
+    from clont.finops.onprem.gc import Peer
+
+    with_san(fake)
+    found, _ = shared_verdict(fake, peers=[Peer("dr-site", None)])
+    row = next(r for r in found.leftovers if r.volid == "san:vm-191-disk-0")
+    assert any("dr-site wasn't read" in d for d in row.doubts)
+    # a local storage's verdict is untouched
+    assert next(r for r in found.leftovers if r.volid == "local-lvm:vm-150-disk-0").doubts == ()
+
+
+def test_a_declared_shared_storage_gets_no_verdict(fake):
+    with_san(fake)
+    found, _ = shared_verdict(fake, declared=["san"])
+    assert "inventory.shared_storages" in found.skipped["san"]
+    assert all(r.datastore.name != "san" for r in found.leftovers)
+    # a local storage can't be declared away: nobody else reaches it
+    found, _ = shared_verdict(fake, declared=["local-lvm"])
+    assert "pve-1/local-lvm" not in found.skipped
+
+
+def test_a_guest_made_after_its_volume_makes_the_stray_a_doubt(fake):
+    # web-01 (100) was made yesterday, the copy of a 100 disk on pve-2 was seen a month ago
+    made = int(NOW) - 86400
+    fake.data["/nodes/pve-1/qemu/100/config"]["meta"] = f"creation-qemu=9.2.0,ctime={made}"
+    found, site = verdict(fake)
+    web = next(vm for vm in site.vms() if vm.name == "web-01")
+    assert web.created == datetime.fromtimestamp(made, UTC)
+    row = next(r for r in found.leftovers if r.volid == "local-lvm:vm-100-disk-0")
+    assert volumes.REUSED_DOUBT.format(vmid="100") in row.doubts
+    # db-01 keeps no meta: no doubt on its stray
+    assert next(r for r in found.leftovers if r.volid == "local-lvm:vm-101-disk-2").doubts == ()
+
+
+def test_a_guest_older_than_its_volume_is_no_doubt(fake):
+    fake.data["/nodes/pve-1/qemu/100/config"]["meta"] = f"ctime={OLD - 86400}"
+    found, _ = verdict(fake)
+    assert next(r for r in found.leftovers if r.volid == "local-lvm:vm-100-disk-0").doubts == ()
+
+
+def test_the_doubt_reaches_the_summary(provider, fake):
+    fake.data["/nodes/pve-1/qemu/100/config"]["meta"] = f"ctime={int(NOW) - 86400}"
+    row = next(r for r in aged_recs(provider)
+               if r.resource.resource_id == "pve-2/local-lvm:vm-100-disk-0")
+    assert "low confidence" in row.summary and "vmid was likely reused" in row.summary
+
+
+def test_the_waste_pass_hands_its_peers_and_declared_storages_to_the_judge(fake, monkeypatch):
+    monkeypatch.setenv("PVE_TOKEN", SECRET)
+    with_san(fake)
+    provider = OnPremProvider("lab", site_config(usage_window_days=0, shared_storages=["san"]))
+    rows = aged_recs(provider)
+    assert not [r for r in rows if r.resource.resource_id.startswith("san:")]
+
+
+def test_no_proxmox_finding_says_delete(provider, fake):
+    with_san(fake)
+    fake.data["/nodes/pve-1/qemu/100/config"]["unused0"] = "local-lvm:vm-100-disk-1"
+    rows = aged_recs(provider)
+    assert len({r.kind for r in rows}) >= 4
+    for r in rows:
+        assert "delete" not in r.summary.lower(), r.summary

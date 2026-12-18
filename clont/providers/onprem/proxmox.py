@@ -165,7 +165,14 @@ class ProxmoxInventory:
             _text(r.get("node")) for r in nodes if _text(r.get("status")) == "online"
         }
         hosts = [h for h in (self._host(r, online) for r in nodes) if h is not None]
-        datastores, volumes, listing = self._storages(sorted(online))
+        # what each storage is: the report's vg / pool, and where it lives for a peer
+        defined = self._soft("/storage")
+        config = (
+            {_text(r.get("storage")): r for r in _rows(defined)}
+            if isinstance(defined, list)
+            else None
+        )
+        datastores, volumes, listing = self._storages(sorted(online), config or {})
         guests = _rows(self.get("/cluster/resources", type="vm"))
         configs: dict[str, dict | None] = {}
         vms = [
@@ -194,7 +201,7 @@ class ProxmoxInventory:
             pools = (Pool(name, kind, None, tuple(hosts), stores, placed),)
         guest_volumes = None
         if browse:
-            listing = self._listing(datastores, listing)
+            listing = self._listing(datastores, listing, config)
             guest_volumes = self._guest_volumes(vms, configs, datastores, listing, online)
         site = SiteInventory(
             pools=pools,
@@ -316,7 +323,7 @@ class ProxmoxInventory:
         )
 
     def _storages(
-        self, nodes: list[str]
+        self, nodes: list[str], config: dict[str, dict]
     ) -> tuple[
         dict[str, Datastore], dict[str, tuple[int, int | None]], tuple[list[Volume], set[str]]
     ]:
@@ -380,13 +387,17 @@ class ProxmoxInventory:
                     free_gib=Decimal(free) / BYTES_PER_GIB,
                     provisioned_gib=Decimal(max(total - free, held[uid])) / BYTES_PER_GIB,
                     kind=_text(row.get("type")) or None,
+                    url=_storage_id(config.get(sid), config) if shared else None,
                 )
         for uid, ds in out.items():
             out[uid] = replace(ds, mount_hosts=tuple(sorted(set(mounts.get(uid, ())))))
         return out, volumes, (listed, answered)
 
     def _listing(
-        self, datastores: dict[str, Datastore], listing: tuple[list[Volume], set[str]]
+        self,
+        datastores: dict[str, Datastore],
+        listing: tuple[list[Volume], set[str]],
+        config: dict[str, dict] | None,
     ) -> tuple[list[Volume], set[str], dict[str, str]]:
         """every guest volume a read-only token can see, the datastores listed whole, and
         why the rest aren't.
@@ -401,12 +412,6 @@ class ProxmoxInventory:
         found: dict[str, Volume] = {}
         whole: set[str] = set()
         why: dict[str, str] = {}
-        defined = self._soft("/storage")
-        config = (
-            {_text(r.get("storage")): r for r in _rows(defined)}
-            if isinstance(defined, list)
-            else None
-        )
         reports: dict[str, str | None] = {}
         everything: dict | None = None
         for uid, ds in sorted(datastores.items()):
@@ -678,6 +683,7 @@ class ProxmoxInventory:
             datastores=tuple(sorted(stores)),
             tags=owner_tags(row.get("tags"), self._tag_keys, pool),
             pool=pool,
+            created=_meta_ctime(config.get("meta")),
         )
 
     def _call(
@@ -787,6 +793,48 @@ def _snapshots(vm_uid: str, found: object) -> tuple[Snapshot, ...]:
         )
     out.sort(key=lambda s: (s.created or datetime.min.replace(tzinfo=UTC), s.name))
     return tuple(out)
+
+
+def _storage_id(row: dict | None, config: dict[str, dict]) -> str | None:
+    """where a shared storage lives, the same string from any cluster that mounts it.
+    none when the config doesn't say (a shared dir, a hyperconverged ceph)"""
+    if not row:
+        return None
+    kind = _text(row.get("type"))
+
+    def get(key: str) -> str:
+        return _text(row.get(key)).strip().lower()
+
+    if kind in ("nfs", "cifs", "glusterfs"):
+        where = get("export") or get("share") or get("volume")
+        return f"{kind}://{get('server')}/{where.strip('/')}" if get("server") and where else None
+    if kind in ("iscsi", "iscsidirect"):
+        return f"iscsi://{get('portal')}/{get('target')}" if get("target") else None
+    if kind == "zfs":  # zfs over iscsi
+        return f"zfs://{get('portal')}/{get('pool')}" if get("portal") else None
+    if kind in ("rbd", "cephfs"):
+        # an external cluster's monitors; a hyperconverged one has none in the config
+        mons = sorted(m for m in re.split(r"[\s,;]+", get("monhost")) if m)
+        where = get("pool") or get("path") or get("fs-name")
+        return f"{kind}://{','.join(mons)}/{where}" if mons else None
+    if kind == "lvm":
+        # on a lun: `san-lun:0.0.0.scsi-3600140...`, the wwid is the disk anywhere
+        base = get("base")
+        lun = base.split(":", 1)[-1] if base else ""
+        disk = lun.rsplit("scsi-", 1)[-1] if "scsi-" in lun else ""
+        if not disk and base:
+            disk = _storage_id(config.get(base.split(":", 1)[0]), config) or ""
+        return f"lvm://{disk}/{get('vgname')}" if get("vgname") else None
+    return None
+
+
+def _meta_ctime(value: object) -> datetime | None:
+    # qemu's `meta: creation-qemu=9.2.0,ctime=1734567890`, lxc keeps none
+    for part in _text(value).split(","):
+        key, _, val = part.partition("=")
+        if key.strip() == "ctime" and val.strip().isdigit():
+            return datetime.fromtimestamp(int(val), UTC)
+    return None
 
 
 def _smbios_uuid(value: object) -> str | None:
