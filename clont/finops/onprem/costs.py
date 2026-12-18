@@ -42,6 +42,7 @@ from clont.core.logging import get_logger
 from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.core.registry import register
 from clont.finops.models import CostRecord, Recommendation
+from clont.finops.onprem import subscription
 from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate
 from clont.providers.onprem.inventory import Pool, SiteInventory, vm_place
 from clont.providers.onprem.metrics import Usage
@@ -95,7 +96,9 @@ class OnPremCostCollector:
     def _pool_records(
         self, pool: Pool, day: date, usage: dict[str, Usage] | None = None
     ) -> list[CostRecord]:
-        card = self._card(pool)
+        own = self._provider.site.card_for(pool.key, pool.name)
+        prices = self._prices()
+        card = subscription.card(own, pool, prices)
         measured = usage or {}
         result = allocate(pool.allocation_payload(card, measured))
         when = Period(start=day, end=day)
@@ -158,13 +161,14 @@ class OnPremCostCollector:
                 # make an overcommitted pool look merely full
                 dimensions=shared
                 | _pool_dimensions(pool, result, measured)
+                | subscription.dimensions(pool, prices, own)
                 | {"headroom_monthly": _num(headroom)},
             )
         )
         return records
 
-    def _card(self, pool: Pool) -> dict:
-        return self._provider.site.card_for(pool.key, pool.name)
+    def _prices(self):
+        return getattr(self._provider.site, "subscription", None)
 
     def _day_cost(self, monthly: float) -> Money:
         # allocate() hands back floats; money is Decimal, and str() keeps the float's

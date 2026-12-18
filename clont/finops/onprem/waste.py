@@ -84,7 +84,7 @@ from clont.core.registry import register
 from clont.finops.base import FinOpsTuning
 from clont.finops.guests import GuestStorage
 from clont.finops.models import CostRecord, Recommendation
-from clont.finops.onprem import cns, gc, volumes
+from clont.finops.onprem import cns, gc, subscription, volumes
 from clont.finops.onprem.rates import allocate
 from clont.providers.onprem.inventory import (
     CloneHistory,
@@ -173,7 +173,10 @@ class OnPremWasteCollector:
             peers=peers,
             declared=self._shared_storages(),
         )
+        prices = self._prices()
         for pool in site.pools:
+            if prices is not None:
+                findings.extend(_subscription_findings(pool, prices, now.date()))
             try:
                 result = allocate(pool.allocation_payload(self._card(pool), site.usage))
             except ConfigError as exc:
@@ -269,7 +272,11 @@ class OnPremWasteCollector:
         return dict(getattr(inventory, "cns_clusters", None) or {})
 
     def _card(self, pool: Pool) -> dict:
-        return self._provider.site.card_for(pool.key, pool.name)
+        own = self._provider.site.card_for(pool.key, pool.name)
+        return subscription.card(own, pool, self._prices())
+
+    def _prices(self):
+        return getattr(self._provider.site, "subscription", None)
 
     def _rec(
         self,
@@ -1085,6 +1092,21 @@ def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
             )
         )
     return out
+
+
+def _subscription_findings(pool: Pool, prices, today) -> list[Finding]:
+    """proxmox subscriptions: mixed in one cluster, lapsed, due soon. risks, priced at 0"""
+    return [
+        Finding(
+            kind=notice.kind,
+            resource_id=notice.resource_id,
+            region=pool.key,
+            summary=notice.summary,
+            monthly=Decimal(0),
+            uid=f"{pool.key}/{notice.kind}/{notice.resource_id}",
+        )
+        for notice in subscription.notices(pool, prices, today)
+    ]
 
 
 def _thin_findings(pool: Pool, tuning: FinOpsTuning) -> list[Finding]:

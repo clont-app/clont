@@ -367,6 +367,29 @@ onprem:
   it used, not of the node.
 - not on proxmox yet: template clone history, cns.
 
+**subscriptions.** each node's support subscription is read with PVEAuditor
+(`/nodes/<node>/subscription`): its level, how many sockets the key covers, and its
+due date. pve hands the key itself to an auditor too; clont reads the socket count off
+it and keeps nothing of it. the pool's cost record says what it found
+(`subscription: standard=2,notfound=1`, sockets, the earliest due date) and what it
+costs a year at proxmox's list price, in eur. findings: a cluster that mixes levels
+(proxmox supports a cluster only when every node has the same one), a node whose
+subscription lapsed, and one due within 30 days.
+
+the list price is eur and the card isn't, so the subscriptions go on a pool's card only
+when you say what a euro is in it. then they are its `licenses` line, unless the card
+has one of its own:
+
+```yaml
+onprem:
+  lab:
+    subscription:
+      eur_rate: 1.17          # one eur in the card's currency
+      standard: 550           # eur per socket per year, defaults are the 2026 list:
+                              # community 120, basic 370, standard 550, premium 1100
+      renew_days: 30
+```
+
 **leftover volumes.** pve names every guest volume for its guest
 (`vm-101-disk-0`), so the waste pass checks each listed volume against what
 every guest points at — its disks, `unusedN`, cloud-init, saved vm state, every

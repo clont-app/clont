@@ -181,6 +181,25 @@ class InventoryConfig(_Model):
         return value
 
 
+class SubscriptionConfig(_Model):
+    """proxmox ve support subscriptions: the list prices clont reports them at, and
+    whether they go on the pool's card"""
+
+    # eur per cpu socket per year, net, proxmox.com's list as of 2026
+    community: Decimal = Field(default=Decimal(120), ge=0)
+    basic: Decimal = Field(default=Decimal(370), ge=0)
+    standard: Decimal = Field(default=Decimal(550), ge=0)
+    premium: Decimal = Field(default=Decimal(1100), ge=0)
+    # one eur in the card's currency. set, the subscriptions become a pool's `licenses`
+    # line when its card has none. unset, they are reported and priced nowhere
+    eur_rate: Decimal | None = Field(default=None, gt=0)
+    # a due date this close is flagged, so the renewal is in the budget
+    renew_days: int = Field(default=30, ge=0)
+
+    def price(self, level: str) -> Decimal:
+        return getattr(self, level)
+
+
 class OnPremSite(_Model):
     """One site: where to read it, the default card, and the clusters that differ.
 
@@ -192,6 +211,7 @@ class OnPremSite(_Model):
     rate_card: RateCard = Field(default_factory=RateCard)
     weights: Weights = Field(default_factory=Weights)
     clusters: dict[str, ClusterConfig] = Field(default_factory=dict)
+    subscription: SubscriptionConfig = Field(default_factory=SubscriptionConfig)
     # set only by `with_default_card`, never from yaml: rate_card is one host's guess
     _per_host: bool = PrivateAttr(default=False)
 

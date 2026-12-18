@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -61,6 +61,22 @@ POWERED_ON = "poweredOn"
 
 
 @dataclass(frozen=True, slots=True)
+class Subscription:
+    """a proxmox node's support subscription, as the node reports it. the key never
+    leaves the reader, only what it says: its level and how many sockets it covers"""
+
+    status: str                 # active, notfound, new, invalid, expired, suspended
+    level: str | None = None    # community, basic, standard, premium, only while active
+    sockets: int | None = None  # the key's, `pve2s-…` covers two
+    next_due: date | None = None
+    message: str | None = None  # pve's reason, e.g. a key for fewer sockets than the host has
+
+    @property
+    def active(self) -> bool:
+        return self.status == "active" and self.level is not None
+
+
+@dataclass(frozen=True, slots=True)
 class Host:
     """One esxi host. `cores` is the divisor, everything else is for the report."""
 
@@ -70,6 +86,9 @@ class Host:
     ram_gib: Decimal
     powered_on: bool
     version: str | None = None
+    sockets: int | None = None
+    # none when nobody read it: vsphere, an offline proxmox node
+    subscription: Subscription | None = None
 
 
 @dataclass(frozen=True, slots=True)

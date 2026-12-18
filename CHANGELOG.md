@@ -24,6 +24,10 @@
 - proxmox lxc cpu rule: a container with no core limit was billed on its node's every
   core. now it is billed on its p95 cores once measured and on ram and disk only before
   that, a `cpulimit` on its fraction, and the cost record says which (`cpu_rule`)
+- proxmox subscriptions: each node's level, sockets and due date, read with PVEAuditor
+  (the key itself is never kept), priced at the eur list on the pool record. a cluster
+  that mixes levels, a lapsed node and a renewal within 30 days are findings.
+  `subscription.eur_rate` puts them on the card as its `licenses` line
 
 ## 0.6.3
 

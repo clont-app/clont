@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -40,6 +40,7 @@ from clont.providers.onprem.inventory import (
     Pool,
     SiteInventory,
     Snapshot,
+    Subscription,
     Vm,
     Volume,
     owner_tags,
@@ -63,6 +64,9 @@ _GUEST_NAME = re.compile(r"^(vm|base|subvol|basevol)-(\d+)-\S+$")
 # storages whose every guest volume the node report lists, Sys.Audit is enough
 REPORT_TYPES = frozenset({"lvmthin", "lvm", "zfspool"})
 _PCT = re.compile(r"^\d+(?:\.\d+)?$")
+# pve's own key pattern: pve<sockets><level>-, an arm64 key has `arm-` after it
+_SUB_KEY = re.compile(r"^pve([1248])([cbsp])-")
+SUB_LEVELS = {"c": "community", "b": "basic", "s": "standard", "p": "premium"}
 # same as metrics.MIN_SAMPLES, two days of history, in seconds so any rrd step works
 MIN_HISTORY_SECONDS = 2 * 86400
 # rrd fractions -> metrics' hundredths of a percent
@@ -301,6 +305,8 @@ class ProxmoxInventory:
                         ram_gib=Decimal(ram) / BYTES_PER_GIB,
                         powered_on=True,
                         version=_version(status.get("pveversion")),
+                        sockets=_int(cpu.get("sockets")) or None,
+                        subscription=_subscription(self._try(f"/nodes/{name}/subscription")),
                     )
         # offline, or status unreadable: /nodes only knows logical cpus, an upper bound
         cpus, ram = _int(row.get("maxcpu")), _int(row.get("maxmem"))
@@ -827,6 +833,33 @@ def _storage_id(row: dict | None, config: dict[str, dict]) -> str | None:
             disk = _storage_id(config.get(base.split(":", 1)[0]), config) or ""
         return f"lvm://{disk}/{get('vgname')}" if get("vgname") else None
     return None
+
+
+def _subscription(raw: object) -> Subscription | None:
+    """what a node says of its subscription. the key is read for its socket count and
+    level and dropped here: it is a credential for the enterprise repository"""
+    if not isinstance(raw, dict):
+        return None
+    status = _text(raw.get("status")).lower() or "unknown"
+    key = _SUB_KEY.match(_text(raw.get("key")))
+    level = None
+    if status == "active":
+        # pve sets `level` only on an active key it checked
+        level = SUB_LEVELS.get(_text(raw.get("level"))) or (
+            SUB_LEVELS[key.group(2)] if key else None
+        )
+    try:
+        due = date.fromisoformat(_text(raw.get("nextduedate"))[:10])
+    except ValueError:
+        due = None
+    message = _text(raw.get("message")) or None
+    return Subscription(
+        status=status,
+        level=level,
+        sockets=int(key.group(1)) if key else None,
+        next_due=due,
+        message=message if status in ("invalid", "expired", "suspended") else None,
+    )
 
 
 def _meta_ctime(value: object) -> datetime | None:

@@ -257,6 +257,9 @@ the disk it **occupies**, never the thin promise.
 | `unmounted-datastore` | an array no host in this vcenter mounts, likely unused. check no host outside it does first |
 | `orphan-vm` | vcenter lists it on no host, usually a failed migration |
 | `thin-overcommit` | a risk, not a saving: reports $0 and what the promises add up to |
+| `subscription-mixed` | proxmox: nodes of one cluster on different subscription levels, or some on none. proxmox supports a cluster only on one level for every node; says what bringing the rest up costs a year at list. $0, a risk |
+| `subscription-lapsed` | proxmox: a node whose subscription is expired, invalid (pve's reason, e.g. a key for fewer sockets than the host has) or suspended: no enterprise updates, no support. $0 |
+| `subscription-renewal` | proxmox: an active subscription due within `subscription.renew_days` (30), with its list price, so the renewal is in the budget. $0 |
 | `old-vm-snapshot` | snapshots older than `onprem_snapshot_max_days` (3), priced on their deltas. names backup leftovers; fix is the snapshot manager, never the delta files. on a powered-off vm or a template it's $0, the disk line already holds those GiB |
 | `consolidation-needed` | a risk, $0: a snapshot delete left deltas behind, they grow and slow writes |
 | `orphaned-vmdk` | a disk no vm clont can see lists in its layout or devices, older than `onprem_gc_min_age_days` (7), likely unused. descriptor and extents as one finding. small ones under the savings floor fold into one `small-orphans` row per datastore. needs `Datastore.Browse` |
