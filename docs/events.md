@@ -62,5 +62,25 @@ on a send-once channel. a cycle where a collector or the api uplink failed never
 resolves anything, a gap in data is not a fix. info events (digests, showback)
 are reports, they never get a resolved line.
 
+## heartbeat
+
+the daemon also sends its own pulse, `kind: heartbeat`, every
+`heartbeat.every_hours` (default 8, `0` = off). the first one goes out at start,
+so a restart shows up too:
+
+```
+clont 0.6.2 started
+1 cycle(s), 0 failed; 28 event(s) evaluated; no collector failed
+
+clont alive, last 8h
+12 cycle(s), 0 failed; 340 event(s) evaluated; no collector failed
+```
+
+it skips `min_severity` and `repeat_hours` and never gets a resolved line. it goes
+to every shared channel, or only to a `kind: heartbeat` route if you have one. a
+dead clont sends nothing, so set `heartbeat.ping_url` to a healthchecks.io style
+check: it is hit after every good cycle and the service alerts when the pings
+stop. see [configuration.md](configuration.md).
+
 channels live outside the clouds they report on and use their own credentials,
 kept away from the read-only cloud role.

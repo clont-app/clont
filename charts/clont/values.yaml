@@ -22,6 +22,10 @@ config:
     # last-sent times, so a container restart doesn't re-alert everything
     # survives a pod reschedule only with persistence.enabled
     state_file: /var/lib/clont/alert-state.json
+  # "clont alive" every 8h by default; ping_url is a secret, keep it in existingSecret
+  # heartbeat:
+  #   every_hours: 8
+  #   ping_url: https://hc-ping.com/your-uuid
 
 # instead of the block above, mount a config you manage yourself. exactly one of
 # these, and the object has to carry the file under `configKey`

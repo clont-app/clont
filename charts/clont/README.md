@@ -121,7 +121,8 @@ nothing then.
   accounts twice and notify twice on one condition.
 - **no probes.** the daemon serves no port; a liveness check would have to be
   `clont run`'s own log. the container exits on a fatal config error, which the
-  restart count shows.
+  restart count shows. to know it is alive, use `heartbeat.ping_url` in `config`
+  (a healthchecks.io style check), the pod needs egress to it.
 - **read-only root filesystem**, non-root uid 10001, all capabilities dropped.
   `/var/lib/clont` and `/tmp` are emptyDirs; `persistence.enabled` puts
   `/var/lib/clont` (the alert state) on a pvc so a reschedule doesn't re-alert.

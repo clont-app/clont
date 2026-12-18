@@ -230,6 +230,9 @@ how each one works: [docs/findings.md](docs/findings.md).
   fired and how long it lasted. `channels.routing` sends an alert to the team
   that owns it (by owner tag, vm folder, account, cloud or kind) instead of
   everyone, see [docs/configuration.md](docs/configuration.md).
+- **heartbeat** — a "clont alive" line every 8h with cycles run and collectors
+  failing, plus an optional `heartbeat.ping_url` hit after every good cycle, so a
+  dead clont shows up as missing pings on a healthchecks.io style service.
 - **api uplink** (optional, paid) — add an `api:` block and each cycle ships its
   batch to your clont server and dispatches whatever events come back. two-way on
   purpose: your channel tokens never leave the agent. leave the block out and
