@@ -253,7 +253,7 @@ class ProxmoxInventory:
             if isinstance(status, dict):
                 cpu = status.get("cpuinfo") if isinstance(status.get("cpuinfo"), dict) else {}
                 mem = status.get("memory") if isinstance(status.get("memory"), dict) else {}
-                cores = _int(cpu.get("cores")) * max(1, _int(cpu.get("sockets")))
+                cores = _int(cpu.get("cores"))  # pve sums cores over all sockets already
                 ram = _int(mem.get("total"))
                 if cores > 0 and ram > 0:
                     return Host(

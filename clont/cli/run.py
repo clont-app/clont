@@ -35,16 +35,28 @@ DEFAULT_CARD_NOTE = "default rate-card prices, not your real costs"
 CURRENT_CREDS_NOTE = "current aws credentials, no role"
 
 
-def _accounts(settings: cfg.Config) -> list[str]:
+NOT_SCANNED_NOTE = "login failed, not scanned"
+
+
+def _aws_label(alias: str, account: cfg.AWSConfig, live: set[str] | None) -> str:
+    # a dead login must not read as a clean account
+    if live is not None and alias not in live:
+        return f"{alias} ({NOT_SCANNED_NOTE})"
+    return f"{alias} ({CURRENT_CREDS_NOTE})" if account.role_arn is None else alias
+
+
+def _live(agent) -> set[str] | None:
+    providers = getattr(agent, "providers", None)
+    return None if providers is None else {p.alias for p in providers}
+
+
+def _accounts(settings: cfg.Config, live: set[str] | None = None) -> list[str]:
     """aliases for the summary. a site on the built-in card says so next to its name"""
     onprem = [
         f"{alias} ({DEFAULT_CARD_NOTE})" if site.default_card else alias
         for alias, site in settings.onprem.items()
     ]
-    aws = [
-        f"{alias} ({CURRENT_CREDS_NOTE})" if account.role_arn is None else alias
-        for alias, account in settings.aws.items()
-    ]
+    aws = [_aws_label(alias, account, live) for alias, account in settings.aws.items()]
     # onprem sites count too, else an iron-only scan reports "no accounts"
     return [*aws, *onprem]
 
@@ -111,7 +123,7 @@ def run(
         defaulted = [alias for alias, site in settings.onprem.items() if site.default_card]
         report = summarize(
             batch,
-            accounts=_accounts(settings),
+            accounts=_accounts(settings, _live(agent)),
             duration_seconds=time.monotonic() - started,
             generated_at=generated_at,
             default_card_sites=defaulted,

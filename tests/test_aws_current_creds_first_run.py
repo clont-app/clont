@@ -140,3 +140,14 @@ def test_fresh_install_run_once_gives_a_result(creds, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "accounts:   aws (current aws credentials, no role)" in result.output
     assert "accounts:   none" not in result.output
+
+
+def test_dead_env_login_is_not_a_clean_scan(creds, monkeypatch):
+    def boom(self):
+        raise RuntimeError("expired token")
+
+    monkeypatch.setattr(AWSProvider, "authenticate", boom)
+    result = CliRunner().invoke(app, ["run", "--once", "--summary", "-"])
+    assert result.exit_code == 0, result.output
+    assert "aws (login failed, not scanned)" in result.output
+    assert "current aws credentials, no role" not in result.output
