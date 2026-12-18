@@ -210,8 +210,13 @@ class OnPremWasteCollector:
                 )
             )
         places = _places(site)
+        tags = {vm.uid: vm.tags for vm in site.vms() if vm.tags}
         return [
-            self._rec(finding, places.get(finding.uid) or places.get(finding.region, ()))
+            self._rec(
+                finding,
+                places.get(finding.uid) or places.get(finding.region, ()),
+                tags.get(finding.uid, ()),
+            )
             for finding in _count_once(_once(findings))
         ]
 
@@ -242,7 +247,12 @@ class OnPremWasteCollector:
     def _card(self, pool: Pool) -> dict:
         return self._provider.site.card_for(pool.key, pool.name)
 
-    def _rec(self, finding: Finding, place: tuple[str, ...] = ()) -> Recommendation:
+    def _rec(
+        self,
+        finding: Finding,
+        place: tuple[str, ...] = (),
+        tags: tuple[tuple[str, str], ...] = (),
+    ) -> Recommendation:
         return Recommendation(
             cloud=str(Cloud.ONPREM),
             service=_SERVICE,
@@ -253,6 +263,7 @@ class OnPremWasteCollector:
                 resource_id=finding.resource_id,
                 region=finding.region,
                 alias=self._provider.alias,
+                tags=tags,
                 place=place,
             ),
             summary=finding.summary,

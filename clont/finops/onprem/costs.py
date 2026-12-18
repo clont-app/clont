@@ -68,6 +68,7 @@ class OnPremCostCollector:
 
     def __init__(self, provider: OnPremProvider, tuning=None) -> None:
         self._provider = provider
+        self._required = tuple(getattr(tuning, "required_tags", None) or ())
 
     def collect(self, period: Period) -> list[CostRecord]:
         site = self._provider.inventory()
@@ -113,8 +114,10 @@ class OnPremCostCollector:
                     resource_id=labels[vm.uid],
                     region=pool.key,
                     alias=self._provider.alias,
+                    tags=vm.tags or (),
                     place=vm_place(vm, pool),
                 ),
+                tags=record_tags(vm.tags, self._required),
                 dimensions=shared
                 | {
                     "host": vm.host or "",
@@ -261,3 +264,19 @@ def _state(vm) -> str:
 def _num(value: float | Decimal) -> str:
     # dimensions are strings; keep them readable, they end up in a slack message
     return f"{float(value):.6g}"
+
+
+def record_tags(
+    tags: tuple[tuple[str, str], ...] | None, required: tuple[str, ...]
+) -> dict[str, str] | None:
+    """the showback dict for one vm. none when the collector reads no tags, so vsphere
+    spend is skipped instead of counted as untagged. hypervisor keys are lowercase and a
+    `required_tags` key keeps the operator's spelling, so `Owner` finds `owner`"""
+    if tags is None:
+        return None
+    out = {key: value for key, value in tags if value}
+    low = {key.lower(): value for key, value in out.items()}
+    for key in required:
+        if key not in out and key.lower() in low:
+            out[key] = low[key.lower()]
+    return out

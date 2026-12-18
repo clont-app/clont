@@ -308,6 +308,7 @@ class OnPremProvider:
                 port=self._config.port,
                 verify_ssl=self._config.verify_ssl,
                 ca_bundle=self._config.ca_bundle,
+                tag_keys=self._config.tag_keys,
             )
         if self._config.kind != "vsphere":
             raise ConfigError(f"unsupported on-prem inventory kind {self._config.kind!r}")

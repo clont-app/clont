@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from clont.core.errors import ConfigError
 from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, pool_monthly
+from clont.providers.onprem.inventory import DEFAULT_TAG_KEYS
 
 _HARDWARE = ("hardware_amortization", "hardware_capex")
 # where each backend answers when the config names no port
@@ -147,6 +148,9 @@ class InventoryConfig(_Model):
     # cns container cluster id -> the `kubernetes:` cluster name it is. the only proof
     # `cns-leftover` takes, map an id only if no other cluster runs with it
     cns_clusters: dict[str, str] = Field(default_factory=dict)
+    # proxmox tags are flat (`team-web`), so these are the keys a tag is split on. a tag
+    # with no known key stays whole, a pool always becomes `pool=<name>`
+    tag_keys: list[str] = Field(default_factory=lambda: list(DEFAULT_TAG_KEYS))
 
     @model_validator(mode="before")
     @classmethod

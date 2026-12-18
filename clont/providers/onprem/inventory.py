@@ -37,6 +37,7 @@ measurement must never read as zero usage.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -166,6 +167,11 @@ class Vm:
     device_files: tuple[str, ...] = ()
     # inventory folder, e.g. "/dc1/vm/payments". none when the walk never reached a datacenter
     folder: str | None = None
+    # sorted (key, value) owner tags. none = this collector reads no tags, () = it does and
+    # found none, which is what makes the spend count as unattributed in showback
+    tags: tuple[tuple[str, str], ...] | None = None
+    # proxmox pool / vsphere resource pool, the tenant line operators already keep
+    pool: str | None = None
 
     @property
     def running(self) -> bool:
@@ -256,11 +262,47 @@ class Pool:
 
 
 def vm_place(vm: Vm, pool: Pool | None) -> tuple[str, ...]:
-    """(folder, cluster) for alert routing, whichever is known. the datacenter's root vm
-    folder says nothing about an owner, so it is left out"""
+    """(folder, pool, cluster) for alert routing, whichever is known. the datacenter's root
+    vm folder says nothing about an owner, so it is left out. the pool goes before the
+    cluster: routing's owner fallback is the first entry, and a pool is a tenant"""
     folder = vm.folder if vm.folder and vm.folder.strip("/").count("/") > 1 else None
+    tenant = f"pool/{vm.pool}" if vm.pool else None
     cluster = pool.name if pool is not None and pool.kind == "cluster" else None
-    return tuple(p for p in (folder, cluster) if p)
+    return tuple(p for p in (folder, tenant, cluster) if p)
+
+
+# tag keys a flat hypervisor tag (proxmox `team-web`) is split on. longest match wins, so
+# `cost-center-42` is cost-center=42 and not cost=center-42
+DEFAULT_TAG_KEYS = (
+    "owner", "team", "env", "environment", "cost-center", "costcenter", "app", "project",
+)
+_TAG_SEPARATORS = "-_.+:="
+
+
+def split_tag(tag: str, keys: tuple[str, ...] | list[str]) -> tuple[str, str]:
+    """`team-web` -> ("team", "web") when team is a known key, else (tag, "")
+
+    proxmox tags are flat strings with no key, so a key only exists by convention. an
+    unknown tag stays whole with an empty value: kept for routing, never a made-up key
+    """
+    tag = tag.strip()
+    low = tag.lower()
+    for key in sorted({k.lower() for k in keys if k.strip()}, key=len, reverse=True):
+        if len(low) > len(key) + 1 and low.startswith(key) and low[len(key)] in _TAG_SEPARATORS:
+            return key, tag[len(key) + 1 :]
+    return low, ""
+
+
+def owner_tags(
+    raw: object, keys: tuple[str, ...] | list[str], pool: str | None = None
+) -> tuple[tuple[str, str], ...]:
+    """flat tag string (`a;b`, `a,b` or spaces) + pool -> sorted unique (key, value) pairs.
+    the pool rides along as `pool=<name>`, so `required_tags: [pool]` works in showback"""
+    text = raw if isinstance(raw, str) else ""
+    pairs = {split_tag(t, keys) for t in re.split(r"[;,\s]+", text) if t.strip()}
+    if pool:
+        pairs.add(("pool", pool))
+    return tuple(sorted(pairs))
 
 
 @dataclass(frozen=True, slots=True)

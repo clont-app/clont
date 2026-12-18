@@ -33,12 +33,14 @@ from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
 from clont.providers.onprem.inventory import (
     BYTES_PER_GIB,
+    DEFAULT_TAG_KEYS,
     Datastore,
     Host,
     Pool,
     SiteInventory,
     Snapshot,
     Vm,
+    owner_tags,
 )
 from clont.providers.onprem.metrics import CPU_PCT, RAM_PCT, Samples, usage_rows
 
@@ -81,9 +83,11 @@ class ProxmoxInventory:
         port: int = DEFAULT_PORT,
         verify_ssl: bool = True,
         ca_bundle: str | None = None,
+        tag_keys: tuple[str, ...] | list[str] = DEFAULT_TAG_KEYS,
     ) -> None:
         if not endpoint:
             raise ConfigError("proxmox endpoint is empty")
+        self._tag_keys = tuple(tag_keys)
         self.endpoint = endpoint
         self.port = port
         self._user = user
@@ -370,6 +374,9 @@ class ProxmoxInventory:
         vcpu = _int(config.get("cores")) if kind == "lxc" and config.get("cores") else 0
         vcpu = vcpu or _int(row.get("maxcpu"))
         ram = _int(row.get("maxmem"))
+        # both ride on the cluster resource row, no extra call. the config carries the same
+        # tags, the row is used so a guest on an offline node still has its owner
+        pool = _text(row.get("pool")) or None
         return Vm(
             uid=uid,
             name=_text(row.get("name")) or uid,
@@ -384,6 +391,8 @@ class ProxmoxInventory:
             bios_uuid=_smbios_uuid(config.get("smbios1")),
             snapshots=snapshots,
             datastores=tuple(sorted(stores)),
+            tags=owner_tags(row.get("tags"), self._tag_keys, pool),
+            pool=pool,
         )
 
     def _call(
