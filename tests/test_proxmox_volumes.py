@@ -1,4 +1,8 @@
-"""proxmox leftover volumes: unused disks, orphan and stray volumes, and what stays live"""
+"""proxmox leftover volumes: unused disks, orphan and stray volumes, and what stays live.
+
+the fake token is PVEAuditor, the only role clont asks for: content lists hide every
+guest volume, so lvm and zfs are read off the node report and ceph isn't judged
+"""
 
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ from clont.finops.base import FinOpsTuning
 from clont.finops.onprem import volumes
 from clont.finops.onprem.waste import OnPremWasteCollector, _unaccounted_gib
 from clont.providers.onprem.provider import OnPremProvider
+from clont.providers.onprem.proxmox import _report_volumes
 from tests.test_proxmox_inventory import (
     GIB,
     NOW,
@@ -20,15 +25,33 @@ from tests.test_proxmox_inventory import (
     ProxmoxInventory,
     api,
     site_config,
+    storage,
 )
 
 OLD = int(NOW) - 30 * 86400
-YOUNG = int(NOW) - 86400
+LVS_HEAD = (
+    "  LV                VG   Attr       LSize    Pool Origin          Data%  Meta%  Move Log "
+    "Cpy%Sync Convert"
+)
+ZFS_HEAD = "NAME                     USED  AVAIL  REFER  MOUNTPOINT"
+# what every report has around the two sections clont reads
+PREAMBLE = "==== general system info ====\n\n# hostname\npve-1\n\n# pveversion --verbose\n" \
+    "proxmox-ve: 9.1.0 (running kernel: 6.17.2-1-pve)\n\n==== info about volumes ====\n"
+TAIL = "\n# pvesm status\nName Type Status Total Used Available %\n"
 
 
-def vol(volid, vmid, gib, ctime=OLD, content="images"):
-    return {"volid": volid, "format": "raw", "size": gib * GIB, "vmid": str(vmid),
-            "content": content, "ctime": ctime}
+def lv(name, gib, *, origin="", data="", vg="pve", attr="Vwi---tz--", pool="data"):
+    # an inactive thin volume prints no data%, an active one does
+    return f"  {name:<17} {vg:<4} {attr} {gib:>7.2f}g {pool} {origin:<15} {data}".rstrip()
+
+
+def report(lvs, zfs=()):
+    lines = [PREAMBLE, "# lvs", LVS_HEAD,
+             "  data              pve  twi-aotz--  100.00g                      6.28   1.60",
+             "  root              pve  -wi-ao----  <17.31g",
+             "  osd-block-e0ff    ceph-e188 -wi-ao---- <100.00g",
+             *lvs, "", "# zfs list", ZFS_HEAD, *zfs, TAIL]
+    return "\n".join(lines)
 
 
 def pending(config):
@@ -36,31 +59,53 @@ def pending(config):
     return [{"key": k, "value": v} for k, v in config.items()]
 
 
+PVE_1_LVS = [
+    lv("vm-100-disk-0", 32, attr="Vwi-aotz--", data="40.00"),  # web-01, running
+    lv("base-102-disk-0", 10, attr="Vri---tz-k"),               # the template's base
+    lv("vm-150-disk-0", 20),                                    # orphan: no guest 150
+    lv("vm-100-disk-1", 6),                                     # only a snapshot names it
+    lv("vm-100-state-before-upgrade", 4),                       # a snapshot's saved ram
+    lv("vm-100-cloudinit", 0.004),                              # cloud-init drive, a cdrom
+]
+PVE_2_LVS = [
+    lv("vm-200-disk-0", 8, attr="Vwi-aotz--", data="25.00"),    # dns-01, running
+    lv("vm-200-disk-1", 5),                                     # unused0 of dns-01
+    lv("vm-100-disk-0", 32),                                    # web-01 runs on pve-1
+    lv("vm-101-disk-2", 16, attr="Vwi-a-tz--", data="50.00"),   # stray: db-01 names it nowhere
+    lv("vm-101-disk-3", 8),                                     # added, pending a reboot
+    # a thin snapshot of dns-01's disk: the guest's snapshot, no volume of its own
+    lv("snap_vm-200-disk-0_pre", 8, attr="Vri---tz-k", origin="vm-200-disk-0"),
+]
+PVE_2_ZFS = [
+    "tank                     3.1G  96.4G    96K  /tank",
+    "tank/subvol-170-disk-0   3.0G  5.00G   3.0G  /tank/subvol-170-disk-0",  # orphan ct disk
+]
+GUEST_PATHS = ("/vms", "/vms/150", "/vms/152", "/vms/160", "/vms/170")
+
+
 def leftover_api():
     data = api()
-    data["/nodes/pve-1/storage/local-lvm/content"] += [
-        vol("local-lvm:vm-150-disk-0", 150, 20),             # orphan: no guest 150
-        vol("local-lvm:vm-151-disk-0", 151, 20, YOUNG),      # orphan shape, a day old
-        vol("local-lvm:vm-100-disk-1", 100, 6),              # only a snapshot names it
-        vol("local-lvm:vm-100-state-before-upgrade", 100, 4),  # a snapshot's saved ram
-        vol("local-lvm:vm-100-cloudinit", 100, 0),           # cloud-init drive, a cdrom
+    # PVEAuditor: the content lists hide every guest volume
+    for path in list(data):
+        if path.endswith("/content"):
+            data[path] = []
+    data["/nodes/pve-2/storage"].append(storage("tank", "zfspool", "images,rootdir", 100, 4))
+    data["/nodes/pve-2/storage/tank/content"] = []
+    data["/storage"] = [
+        {"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso"},
+        {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"},
+        {"storage": "tank", "type": "zfspool", "pool": "tank", "sparse": 1},
+        {"storage": "ceph", "type": "rbd", "pool": "rbd", "shared": 1},
     ]
-    data["/nodes/pve-2/storage/local-lvm/content"] += [
-        vol("local-lvm:vm-200-disk-1", 200, 5, content="rootdir"),  # unused0 of dns-01
-        vol("local-lvm:vm-100-disk-0", 100, 32),             # web-01 runs on pve-1
-    ]
-    data["/nodes/pve-1/storage/ceph/content"] += [
-        vol("ceph:vm-101-disk-2", 101, 16),                  # stray: db-01 names it nowhere
-        vol("ceph:vm-101-disk-3", 101, 8),                   # added, pending a reboot
-        vol("ceph:vm-103-disk-0", 103, 20),                  # 103 sits on the offline node
-    ]
+    data["/nodes/pve-1/report"] = report(PVE_1_LVS)
+    data["/nodes/pve-2/report"] = report(PVE_2_LVS, PVE_2_ZFS)
     data["/nodes/pve-1/qemu/100/config"]["ide0"] = "local-lvm:vm-100-cloudinit,media=cdrom"
     data["/nodes/pve-2/lxc/200/config"]["unused0"] = "local-lvm:vm-200-disk-1"
     for path in ("/nodes/pve-1/qemu/100", "/nodes/pve-2/qemu/101", "/nodes/pve-1/qemu/102",
                  "/nodes/pve-2/lxc/200"):
         data[f"{path}/pending"] = pending(data[f"{path}/config"])
     data["/nodes/pve-2/qemu/101/pending"].append(
-        {"key": "scsi2", "pending": "ceph:vm-101-disk-3,size=8G"}
+        {"key": "scsi2", "pending": "local-lvm:vm-101-disk-3,size=8G"}
     )
     base = data["/nodes/pve-1/qemu/100/config"]
     data["/nodes/pve-1/qemu/100/snapshot/base/config"] = {
@@ -72,12 +117,42 @@ def leftover_api():
     data["/nodes/pve-1/tasks"] = []
     data["/nodes/pve-2/tasks"] = []
     data["/cluster/replication"] = []
-    # the fake answers every path the same: VM.Audit on all of them
+    # PVEAuditor on /, the fake answers every path the same
     data["/access/permissions"] = {
-        path: {"VM.Audit": 1, "Datastore.Audit": 1}
-        for path in ("/vms", "/vms/150", "/vms/151", "/vms/152", "/vms/160")
+        path: {"VM.Audit": 1, "Datastore.Audit": 1, "Sys.Audit": 1} for path in GUEST_PATHS
     }
     return data
+
+
+def add_lv(fake, node, line):
+    path = f"/nodes/{node}/report"
+    fake.data[path] = fake.data[path].replace("\n\n# zfs list", f"\n{line}\n\n# zfs list")
+
+
+def drop_lv(fake, node, name):
+    path = f"/nodes/{node}/report"
+    fake.data[path] = "\n".join(
+        line for line in fake.data[path].splitlines() if not line.lstrip().startswith(name + " ")
+    )
+
+
+def may_change_ceph(fake):
+    """a token that holds Datastore.Allocate on ceph anyway: its content list is whole"""
+    fake.data["/access/permissions"]["/storage/ceph"] = {"Datastore.Allocate": 1}
+    fake.data["/nodes/pve-1/storage/ceph/content"] = [
+        vol("ceph:vm-101-disk-0", 101, 64),
+        vol("ceph:vm-101-disk-1", 101, 1),
+        vol("ceph:vm-101-disk-9", 101, 16, ctime=None),  # stray: db-01 names it nowhere
+        vol("ceph:vm-103-disk-0", 103, 20, ctime=None),  # 103 sits on the offline node
+    ]
+
+
+def vol(volid, vmid, gib, ctime=OLD, content="images"):
+    out = {"volid": volid, "format": "raw", "size": gib * GIB, "vmid": str(vmid),
+           "content": content}
+    if ctime is not None:
+        out["ctime"] = ctime
+    return out
 
 
 @pytest.fixture
@@ -92,51 +167,162 @@ def browse(fake):
         return session.site(browse=True)
 
 
-def verdict(fake, **tuning):
+def verdict(fake, *, days=30, seen=None, **tuning):
+    """two passes `days` apart, as the daemon makes them: the node report keeps no create
+    time, so the age is how long nothing pointed at a volume"""
     site = browse(fake)
-    return volumes.judge(site, FinOpsTuning(**tuning), datetime.now(UTC)), site
+    now = datetime.now(UTC)
+    memory = {} if seen is None else seen
+    volumes.judge(site, FinOpsTuning(**tuning), now - timedelta(days=days), memory)
+    return volumes.judge(site, FinOpsTuning(**tuning), now, memory), site
 
 
 def kinds(found):
     return {(row.kind, row.volid, row.datastore.name) for row in found.leftovers}
 
 
+# --- the node report -----------------------------------------------------------------
+
+# lab-pve's own report, pve 9.3, cut to the two sections and trimmed of trailing blanks
+LAB_PVE_1 = """# lvs
+  LV                                             VG                                        Attr       LSize    Pool Origin Data%  Meta%  Move Log Cpy%Sync Convert
+  osd-block-e0ff0138-9238-493b-a4c2-113deac94b21 ceph-e18867a5-5a0c-46ba-bb17-0cee5e2404c9 -wi-ao---- <100.00g
+  data                                           pve                                       twi-aotz--   10.43g             6.28   1.60
+  root                                           pve                                       -wi-ao----  <17.31g
+  swap                                           pve                                       -wi-ao----   <4.88g
+  vm-100-disk-0                                  pve                                       Vwi-aotz--    8.00g data        0.00
+  vm-190-disk-0                                  pve                                       Vwi-a-tz--    1.00g data        0.00
+  vm-200-disk-0                                  pve                                       Vwi-aotz--    4.00g data        16.38
+
+# zfs list
+NAME   USED  AVAIL  REFER  MOUNTPOINT
+tank   420K  96.4G    96K  /tank
+"""
+LAB_PVE_2 = """# lvs
+  LV                                             VG                                        Attr       LSize    Pool Origin        Data%  Meta%  Move Log Cpy%Sync Convert
+  osd-block-8db26026-2e34-4d6c-8789-8b2c47df9e86 ceph-326201a0-ec0d-43fe-8d25-93895668743a -wi-ao---- <100.00g
+  data                                           pve                                       twi-aotz--   10.43g                    0.00   1.58
+  root                                           pve                                       -wi-ao----  <17.31g
+  snap_vm-101-disk-0_before-upgrade              pve                                       Vri---tz-k   16.00g data vm-101-disk-0
+  swap                                           pve                                       -wi-ao----   <4.88g
+  vm-101-disk-0                                  pve                                       Vwi---tz--   16.00g data
+
+# zfs list
+NAME                     USED  AVAIL  REFER  MOUNTPOINT
+tank                     572K  96.4G    96K  /tank
+tank/subvol-187-disk-1    96K  1024M    96K  /tank/subvol-187-disk-1
+tank/vm-187-disk-0        56K  96.4G    56K  -
+"""
+THIN = {"type": "lvmthin", "vgname": "pve", "thinpool": "data"}
+
+
+def test_the_lab_report_names_every_thin_volume_with_what_it_holds():
+    assert _report_volumes(LAB_PVE_1, THIN) == [
+        ("vm-100-disk-0", 0), ("vm-190-disk-0", 0), ("vm-200-disk-0", int(4 * GIB * 0.1638)),
+    ]
+    # a thin snapshot is the guest's, an inactive volume prints no data%: its size
+    assert _report_volumes(LAB_PVE_2, THIN) == [("vm-101-disk-0", 16 * GIB)]
+
+
+def test_the_lab_report_names_zfs_children_of_the_pool_only():
+    assert _report_volumes(LAB_PVE_2, {"type": "zfspool", "pool": "tank"}) == [
+        ("subvol-187-disk-1", 96 * 1024), ("vm-187-disk-0", 56 * 1024),
+    ]
+    assert _report_volumes(LAB_PVE_1, {"type": "zfspool", "pool": "tank"}) == []
+    # a pool under a parent dataset
+    nested = "# zfs list\nNAME USED AVAIL REFER MOUNTPOINT\nrpool/data/vm-5-disk-0 2G 9G 2G -\n"
+    assert _report_volumes(nested, {"type": "zfspool", "pool": "rpool/data"}) == [
+        ("vm-5-disk-0", 2 * GIB),
+    ]
+
+
+def test_a_linked_clone_prints_its_base_as_origin():
+    line = "  vm-181-disk-0 pve Vwi-a-tz-- 4.00g data base-180-disk-0 25.00"
+    assert _report_volumes(f"# lvs\n{LVS_HEAD}\n{line}\n", THIN) == [
+        ("vm-181-disk-0", GIB),
+    ]
+
+
+def test_thick_lvm_takes_plain_volumes_of_its_group():
+    text = f"""# lvs
+{LVS_HEAD}
+  vm-300-disk-0 san -wi-a----- 50.00g
+  vm-301-disk-0.qcow2 san -wi------- <8.01g
+  data san twi-aotz-- 10.00g
+  vm-302-disk-0 san Vwi-a-tz-- 1.00g data
+  vm-303-disk-0 other -wi-a----- 1.00g
+"""
+    assert [name for name, _ in _report_volumes(text, {"type": "lvm", "vgname": "san"})] == [
+        "vm-300-disk-0", "vm-301-disk-0.qcow2",
+    ]
+
+
+def test_a_report_without_the_section_reads_as_unknown_not_empty():
+    assert _report_volumes("# pvesm status\n", THIN) is None
+    assert _report_volumes(LAB_PVE_1, {"type": "rbd", "pool": "rbd"}) is None
+
+
+# --- what the pass finds -------------------------------------------------------------
+
+
 def test_the_cost_pass_reads_no_pointers(fake):
     with ProxmoxInventory("pve.lab", "clont@pve!ro", SECRET) as session:
         site = session.site()
     assert site.volumes is None
-    assert not [r for r in fake.requests if r["path"].endswith(("/pending", "/tasks"))]
+    assert not [
+        r for r in fake.requests if r["path"].endswith(("/pending", "/tasks", "/report"))
+    ]
+
+
+def test_every_call_is_a_read(fake):
+    verdict(fake)
+    methods = {(r["method"], r["path"]) for r in fake.requests if r["method"] != "GET"}
+    assert methods <= {("POST", "/access/ticket")}
 
 
 def test_orphan_and_stray_volumes_are_found(fake):
     found, _ = verdict(fake)
     assert kinds(found) == {
         (volumes.ORPHAN_VOLUME, "local-lvm:vm-150-disk-0", "pve-1/local-lvm"),
-        (volumes.STRAY_VOLUME, "ceph:vm-101-disk-2", "ceph"),
+        (volumes.STRAY_VOLUME, "local-lvm:vm-101-disk-2", "pve-2/local-lvm"),
         # the same volid on another node's local storage is another volume
         (volumes.STRAY_VOLUME, "local-lvm:vm-100-disk-0", "pve-2/local-lvm"),
+        (volumes.ORPHAN_VOLUME, "tank:subvol-170-disk-0", "pve-2/tank"),
     }
-    stray = next(r for r in found.leftovers if r.volid == "ceph:vm-101-disk-2")
-    assert stray.vm.name == "db-01" and stray.vmid == "101"
-    assert stray.doubts == (volumes.SHARED_DOUBT,)
-    orphan = next(r for r in found.leftovers if r.kind == volumes.ORPHAN_VOLUME)
-    assert orphan.vm is None and orphan.size_gib == 20 and orphan.doubts == ()
+    stray = next(r for r in found.leftovers if r.volid == "local-lvm:vm-101-disk-2")
+    assert stray.vm.name == "db-01" and stray.vmid == "101" and stray.doubts == ()
+    # an active thin volume holds its data%, an inactive one counts its size
+    assert stray.size_gib == 8
+    orphan = next(r for r in found.leftovers if r.volid == "local-lvm:vm-150-disk-0")
+    assert orphan.vm is None and orphan.size_gib == 20 and orphan.seen
+    assert next(r for r in found.leftovers if r.datastore.name == "pve-2/tank").size_gib == 3
 
 
 def test_what_a_guest_points_at_from_anywhere_stays_live(fake):
     found, _ = verdict(fake)
-    flagged = {row.volid for row in found.leftovers}
+    flagged = {(row.volid, row.datastore.name) for row in found.leftovers}
     # snapshot-only disk, saved ram, cloud-init, a pending disk, a template's base
     for volid in ("local-lvm:vm-100-disk-1", "local-lvm:vm-100-state-before-upgrade",
-                  "local-lvm:vm-100-cloudinit", "ceph:vm-101-disk-3",
-                  "local-lvm:base-102-disk-0"):
-        assert volid not in flagged, volid
-    # 103's node is offline, its config unread: blind. 151 is a day old
-    assert "ceph:vm-103-disk-0" not in flagged
-    assert "local-lvm:vm-151-disk-0" not in flagged
+                  "local-lvm:vm-100-cloudinit", "local-lvm:base-102-disk-0"):
+        assert (volid, "pve-1/local-lvm") not in flagged, volid
+    assert ("local-lvm:vm-101-disk-3", "pve-2/local-lvm") not in flagged
+    # a thin snapshot is no volume
+    assert not [v for v in browse(fake).volumes.volumes if "snap_" in v.volid]
 
 
-def test_unused_disks_are_read_off_the_config(fake):
+def test_ceph_is_not_judged_and_the_reason_asks_for_nothing(fake):
+    found, site = verdict(fake)
+    assert "ceph" in found.skipped
+    why = found.skipped["ceph"]
+    assert "read-only" in why
+    for grant in ("VM.Config.Disk", "Datastore.Allocate", "grant", "needs"):
+        assert grant not in why
+    assert {uid for uid in site.volumes.listed} == {
+        "storage/pve-1/local-lvm", "storage/pve-2/local-lvm", "storage/pve-2/tank",
+    }
+
+
+def test_unused_disks_are_read_off_the_config_and_sized_off_the_report(fake):
     found, _ = verdict(fake)
     [row] = found.unused
     assert (row.vm.name, row.slot, row.volid, row.size_gib) == (
@@ -144,12 +330,40 @@ def test_unused_disks_are_read_off_the_config(fake):
     )
 
 
+def test_an_unused_disk_on_ceph_shows_with_no_size(fake):
+    fake.data["/nodes/pve-2/qemu/101/config"]["unused1"] = "ceph:vm-101-disk-9"
+    fake.data["/nodes/pve-2/qemu/101/pending"] = pending(fake.data["/nodes/pve-2/qemu/101/config"])
+    found, _ = verdict(fake)
+    row = next(r for r in found.unused if r.slot == "unused1")
+    assert row.size_gib is None
+
+
+def test_an_unused_disk_a_snapshot_names_says_which(fake):
+    # pve keeps such a disk as unusedN and refuses to free it: "volume is still in use
+    # (snapshot?)". seen live on lab-pve
+    fake.data["/nodes/pve-1/qemu/100/config"]["unused0"] = "local-lvm:vm-100-disk-1"
+    found, _ = verdict(fake)
+    held = {row.vm.name: row.snapshots for row in found.unused}
+    assert held == {"web-01": ("base",), "dns-01": ()}
+
+
+def test_the_unused_disk_finding_names_the_snapshot_holding_it(provider, fake):
+    fake.data["/nodes/pve-1/qemu/100/config"]["unused0"] = "local-lvm:vm-100-disk-1"
+    found = {r.resource.resource_id: r for r in recs(provider)
+             if r.kind == volumes.UNUSED_DISK}
+    held = found["web-01:unused0"].summary
+    assert "snapshot base still holds it" in held and "hardware tab" not in held
+    assert "hardware tab" in found["dns-01:unused0"].summary
+
+
 def test_a_locked_or_busy_guest_gets_no_verdict(fake):
     fake.data["/nodes/pve-2/qemu/101/config"]["lock"] = "migrate"
     fake.data["/nodes/pve-1/tasks"] = [{"upid": "UPID:pve-1:x:qmrestore:150:root@pam:",
                                         "type": "qmrestore", "id": "150"}]
     found, _ = verdict(fake)
-    assert {row.volid for row in found.leftovers} == {"local-lvm:vm-100-disk-0"}
+    assert {row.volid for row in found.leftovers} == {
+        "local-lvm:vm-100-disk-0", "tank:subvol-170-disk-0",
+    }
 
 
 def test_a_replica_on_the_target_node_is_live(fake):
@@ -160,41 +374,40 @@ def test_a_replica_on_the_target_node_is_live(fake):
 
 
 def test_a_linked_clone_holds_its_base(fake):
-    fake.data["/nodes/pve-1/qemu/102/config"]["scsi0"] = "local-lvm:base-102-disk-0,size=10G"
     fake.data["/nodes/pve-2/lxc/200/config"]["rootfs"] = (
         "local-lvm:base-102-disk-0/vm-200-disk-0,size=8G"
     )
     fake.data["/nodes/pve-2/lxc/200/pending"] = pending(fake.data["/nodes/pve-2/lxc/200/config"])
-    fake.data["/nodes/pve-2/storage/local-lvm/content"].append(
-        vol("local-lvm:base-102-disk-0", 102, 10)
-    )
+    add_lv(fake, "pve-2", lv("base-102-disk-0", 10, attr="Vri---tz-k"))
     found, _ = verdict(fake)
     flagged = {(row.volid, row.datastore.name) for row in found.leftovers}
     assert ("local-lvm:base-102-disk-0", "pve-2/local-lvm") not in flagged
 
 
-def test_a_list_that_hides_guest_volumes_judges_nothing_on_it(fake):
-    # what PVEAuditor gets: pve drops the guest volumes it may not see from the list
-    fake.data["/nodes/pve-2/storage/local-lvm/content"] = [
-        v for v in fake.data["/nodes/pve-2/storage/local-lvm/content"]
-        if v["volid"] != "local-lvm:vm-200-disk-0"
-    ]
+def test_a_report_missing_a_disk_the_guests_name_judges_nothing_on_it(fake):
+    drop_lv(fake, "pve-2", "vm-200-disk-0")
     found, _ = verdict(fake)
-    assert "pve-2/local-lvm" in found.skipped
-    assert "VM.Config.Disk" in found.skipped["pve-2/local-lvm"]
+    assert "missing 1 disk(s)" in found.skipped["pve-2/local-lvm"]
+    assert "VM.Config.Disk" not in found.skipped["pve-2/local-lvm"]
     assert all(row.datastore.name != "pve-2/local-lvm" for row in found.leftovers)
-    # the other storages still are
-    assert {row.datastore.name for row in found.leftovers} == {"pve-1/local-lvm", "ceph"}
+    assert {row.datastore.name for row in found.leftovers} == {"pve-1/local-lvm", "pve-2/tank"}
 
 
-def test_auditor_lists_nothing_and_unused_disks_still_show(fake):
-    for path in list(fake.data):
-        if path.endswith("/content"):
-            fake.data[path] = []
+def test_a_refused_report_judges_that_node_s_storages_only(fake):
+    fake.deny.add("/nodes/pve-2/report")
+    found, _ = verdict(fake)
+    assert "node report of pve-2" in found.skipped["pve-2/local-lvm"]
+    assert "pve-2/tank" in found.skipped
+    assert {row.datastore.name for row in found.leftovers} == {"pve-1/local-lvm"}
+    # asked once for both of its storages
+    assert len([r for r in fake.requests if r["path"] == "/nodes/pve-2/report"]) == 1
+
+
+def test_an_unreadable_storage_config_judges_no_report_storage(fake):
+    fake.deny.add("/storage")
     found, _ = verdict(fake)
     assert found.leftovers == ()
-    [row] = found.unused
-    assert row.size_gib is None
+    assert set(found.skipped) == {"pve-1/local-lvm", "pve-2/local-lvm", "pve-2/tank", "ceph"}
 
 
 @pytest.mark.parametrize("path", ["/cluster/replication", "/nodes/pve-1/tasks"])
@@ -202,19 +415,18 @@ def test_an_unreadable_task_or_replication_list_judges_nothing(fake, path):
     fake.deny.add(path)
     found, _ = verdict(fake)
     assert found.leftovers == ()
-    assert set(found.skipped) == {"pve-1/local-lvm", "pve-2/local-lvm", "ceph"}
+    assert set(found.skipped) == {"pve-1/local-lvm", "pve-2/local-lvm", "pve-2/tank", "ceph"}
+    assert "didn't come back" in found.skipped["pve-2/tank"]
 
 
-def test_a_token_that_sees_disks_but_not_guests_calls_nothing_an_orphan(fake):
-    # VM.Config.Disk on /vms without VM.Audit: pve lists the volumes, the guests stay
-    # hidden, and every disk would read as an orphan. seen live on lab-pve
-    fake.data["/access/permissions"] = {
-        "/vms": {"VM.Audit": 1}, "/vms/150": {"VM.Config.Disk": 1},
-    }
+def test_a_token_that_sees_no_guest_of_a_vmid_calls_nothing_an_orphan(fake):
+    # a role on /vms replaces the auditor's from / rather than adding to it: a token
+    # with VM.Audit on /vms but none on /vms/150 would read every disk of 150 as nobody's
+    fake.data["/access/permissions"] = {"/vms": {"VM.Audit": 1}, "/vms/150": {"Sys.Audit": 1}}
     found, _ = verdict(fake)
     assert volumes.ORPHAN_VOLUME not in {row.kind for row in found.leftovers}
     asked = [r["query"] for r in fake.requests if r["path"] == "/access/permissions"]
-    assert {"path": "/vms/150"} in asked and {"path": "/vms/151"} in asked
+    assert {"path": "/vms/150"} in asked and {"path": "/vms/170"} in asked
 
 
 def test_a_token_that_sees_guests_only_through_a_pool_judges_nothing(fake):
@@ -222,60 +434,87 @@ def test_a_token_that_sees_guests_only_through_a_pool_judges_nothing(fake):
     fake.data["/access/permissions"] = {"/vms": {"Datastore.Audit": 1}}
     found, _ = verdict(fake)
     assert found.leftovers == ()
-    assert len(found.skipped) == 3
+    assert len(found.skipped) == 4
+    assert found.skipped["pve-1/local-lvm"] == "the token may not see every guest"
     # unused disks are read off configs it can see, they still show
     assert [row.slot for row in found.unused] == ["unused0"]
 
 
+def test_a_token_that_may_change_ceph_gets_its_whole_list(fake):
+    # never asked for, but a token that has it reads more: still only reads
+    may_change_ceph(fake)
+    found, _ = verdict(fake)
+    assert "ceph" not in found.skipped
+    stray = next(r for r in found.leftovers if r.volid == "ceph:vm-101-disk-9")
+    assert stray.doubts == (volumes.SHARED_DOUBT,) and stray.kind == volumes.STRAY_VOLUME
+    # 103's node is offline, its config unread: blind
+    assert "ceph:vm-103-disk-0" not in {r.volid for r in found.leftovers}
+
+
+def test_a_listed_create_time_beats_first_sight(fake):
+    # a token that may list lvm volumes knows when they were made: one pass is enough
+    fake.data["/access/permissions"]["/storage/local-lvm"] = {"Datastore.Allocate": 1}
+    fake.data["/nodes/pve-1/storage/local-lvm/content"] = [
+        vol("local-lvm:vm-150-disk-0", 150, 20),
+    ]
+    site = browse(fake)
+    found = volumes.judge(site, FinOpsTuning(), datetime.now(UTC), {})
+    [row] = [r for r in found.leftovers if r.volid == "local-lvm:vm-150-disk-0"]
+    assert not row.seen and row.created == datetime.fromtimestamp(OLD, UTC)
+    # the report's size, what it holds, not the list's
+    assert row.size_gib == 20
+
+
+# --- age -----------------------------------------------------------------------------
+
+
 def test_without_a_create_time_the_age_is_how_long_it_stayed_unreferenced(fake):
-    # rbd and zfs list no ctime: a memory across passes stands in for it
-    item = vol("ceph:vm-160-disk-0", 160, 12)
-    del item["ctime"]
-    fake.data["/nodes/pve-1/storage/ceph/content"].append(item)
     site = browse(fake)
     now = datetime.now(UTC)
     seen: dict = {}
     first = volumes.judge(site, FinOpsTuning(), now, seen)
-    assert "ceph:vm-160-disk-0" not in {r.volid for r in first.leftovers}
-    assert seen["storage/ceph:vm-160-disk-0"] == now
+    assert first.leftovers == ()
+    assert seen["storage/pve-1/local-lvm:vm-150-disk-0"] == now
     week = now + timedelta(days=8)
     later = volumes.judge(site, FinOpsTuning(), week, seen)
-    row = next(r for r in later.leftovers if r.volid == "ceph:vm-160-disk-0")
+    row = next(r for r in later.leftovers if r.volid == "local-lvm:vm-150-disk-0")
     assert row.seen and row.created == now and row.kind == volumes.ORPHAN_VOLUME
     # with no memory (a one-shot run) a storage with no create time judges nothing
-    once = volumes.judge(site, FinOpsTuning(), week)
-    assert "ceph:vm-160-disk-0" not in {r.volid for r in once.leftovers}
+    assert volumes.judge(site, FinOpsTuning(), week).leftovers == ()
+
+
+def test_a_volume_first_seen_a_day_ago_is_live(fake):
+    add_lv(fake, "pve-1", lv("vm-152-disk-0", 1))
+    seen = {"storage/pve-1/local-lvm:vm-152-disk-0": datetime.now(UTC) - timedelta(days=1)}
+    found, _ = verdict(fake, seen=seen)
+    assert "local-lvm:vm-152-disk-0" not in {r.volid for r in found.leftovers}
 
 
 def test_a_volume_that_gets_pointed_at_starts_over(fake):
-    item = vol("ceph:vm-101-disk-4", 101, 2)
-    del item["ctime"]
-    fake.data["/nodes/pve-1/storage/ceph/content"].append(item)
+    add_lv(fake, "pve-2", lv("vm-101-disk-4", 2))
     seen: dict = {}
     volumes.judge(browse(fake), FinOpsTuning(), datetime.now(UTC), seen)
-    assert "storage/ceph:vm-101-disk-4" in seen
-    fake.data["/nodes/pve-2/qemu/101/config"]["scsi3"] = "ceph:vm-101-disk-4,size=2G"
+    assert "storage/pve-2/local-lvm:vm-101-disk-4" in seen
+    fake.data["/nodes/pve-2/qemu/101/config"]["scsi3"] = "local-lvm:vm-101-disk-4,size=2G"
     fake.data["/nodes/pve-2/qemu/101/pending"] = pending(fake.data["/nodes/pve-2/qemu/101/config"])
     volumes.judge(browse(fake), FinOpsTuning(), datetime.now(UTC), seen)
-    assert "storage/ceph:vm-101-disk-4" not in seen
+    assert "storage/pve-2/local-lvm:vm-101-disk-4" not in seen
 
 
 def test_the_waste_pass_keeps_the_memory_on_the_provider(provider, fake):
-    item = vol("ceph:vm-160-disk-0", 160, 12)
-    del item["ctime"]
-    fake.data["/nodes/pve-1/storage/ceph/content"].append(item)
     recs(provider)
-    when = provider.volume_seen["storage/ceph:vm-160-disk-0"]
-    provider.volume_seen["storage/ceph:vm-160-disk-0"] = when - timedelta(days=8)
+    key = "storage/pve-1/local-lvm:vm-150-disk-0"
+    provider.volume_seen[key] -= timedelta(days=8)
     provider._browsed = None  # a day later: a fresh pass
-    row = next(r for r in recs(provider) if r.resource.resource_id == "ceph:vm-160-disk-0")
-    assert "keeps no create time" in row.summary and "8 days" in row.summary
+    row = next(r for r in recs(provider)
+               if r.resource.resource_id == "pve-1/local-lvm:vm-150-disk-0")
+    assert "no create time is readable" in row.summary and "8 days" in row.summary
 
 
 def test_a_refused_pending_read_blinds_only_that_guest(fake):
     fake.deny.add("/nodes/pve-2/qemu/101/pending")
     found, _ = verdict(fake)
-    assert "ceph:vm-101-disk-2" not in {row.volid for row in found.leftovers}
+    assert "local-lvm:vm-101-disk-2" not in {row.volid for row in found.leftovers}
     assert "local-lvm:vm-150-disk-0" in {row.volid for row in found.leftovers}
 
 
@@ -298,24 +537,43 @@ def recs(provider, **tuning):
     return OnPremWasteCollector(provider, FinOpsTuning(**tuning)).recommendations(PERIOD)
 
 
+def aged_recs(provider, days=30, **tuning):
+    """a pass, then another `days` later: what the daemon sees after a month"""
+    recs(provider, **tuning)
+    for key in provider.volume_seen:
+        provider.volume_seen[key] -= timedelta(days=days)
+    provider._browsed = None
+    return recs(provider, **tuning)
+
+
 def test_the_waste_pass_prices_each_leftover(provider):
-    found = {r.kind: [] for r in recs(provider)}
-    for r in recs(provider):
-        found[r.kind].append(r)
+    found: dict[str, list] = {}
+    for r in aged_recs(provider):
+        found.setdefault(r.kind, []).append(r)
     orphans = found[volumes.ORPHAN_VOLUME]
     strays = found[volumes.STRAY_VOLUME]
     [unused] = found[volumes.UNUSED_DISK]
-    assert [r.resource.resource_id for r in orphans] == ["pve-1/local-lvm:vm-150-disk-0"]
+    assert {r.resource.resource_id for r in orphans} == {
+        "pve-1/local-lvm:vm-150-disk-0", "pve-2/tank:subvol-170-disk-0",
+    }
     assert {r.resource.resource_id for r in strays} == {
-        "ceph:vm-101-disk-2", "pve-2/local-lvm:vm-100-disk-0",
+        "pve-2/local-lvm:vm-101-disk-2", "pve-2/local-lvm:vm-100-disk-0",
     }
     assert unused.resource.resource_id == "dns-01:unused0"
     for r in (*orphans, *strays, unused):
         assert r.estimated_savings.amount > 0, r
         assert r.approximate
         assert "delete" not in r.summary.lower()
-    orphan = orphans[0]
+        for grant in ("VM.Config.Disk", "Datastore.Allocate"):
+            assert grant not in r.summary
+    orphan = next(r for r in orphans if "150" in r.resource.resource_id)
     assert "guest 150" in orphan.summary and "20 GiB" in orphan.summary
+    assert "first saw it 30 days ago" in orphan.summary
+
+
+def test_one_pass_prices_no_volume_it_has_no_age_for(provider):
+    assert {r.kind for r in recs(provider)} & {volumes.ORPHAN_VOLUME, volumes.STRAY_VOLUME} \
+        == set()
 
 
 def test_a_stray_and_an_unused_disk_route_like_their_guest(provider, fake):
@@ -324,8 +582,8 @@ def test_a_stray_and_an_unused_disk_route_like_their_guest(provider, fake):
             row.update(tags="team-data", pool="db")
         if row["vmid"] == 200:
             row.update(tags="owner-ops")
-    rows = recs(provider)
-    stray = next(r for r in rows if r.resource.resource_id == "ceph:vm-101-disk-2")
+    rows = aged_recs(provider)
+    stray = next(r for r in rows if r.resource.resource_id == "pve-2/local-lvm:vm-101-disk-2")
     unused = next(r for r in rows if r.kind == volumes.UNUSED_DISK)
     assert dict(stray.resource.tags) == {"team": "data", "pool": "db"}
     assert stray.resource.place == ("pool/db", "lab-pve")
@@ -336,43 +594,40 @@ def test_a_stray_and_an_unused_disk_route_like_their_guest(provider, fake):
 
 
 def test_an_unused_disk_of_a_stopped_guest_is_priced_once(provider, fake):
-    fake.data["/nodes/pve-2/qemu/101/config"]["unused1"] = "ceph:vm-101-disk-2"
+    fake.data["/nodes/pve-2/qemu/101/config"]["unused1"] = "local-lvm:vm-101-disk-2"
     fake.data["/nodes/pve-2/qemu/101/pending"] = pending(fake.data["/nodes/pve-2/qemu/101/config"])
-    rows = recs(provider)
+    rows = aged_recs(provider)
     unused = next(r for r in rows if r.resource.resource_id == "db-01:unused1")
     # db-01 is stopped: its whole disk is the stopped-vm line, this one is $0
     assert unused.estimated_savings.amount == 0
     assert "stopped-vm" in unused.summary
-    assert "ceph:vm-101-disk-2" not in {
-        r.resource.resource_id for r in rows if r.kind == volumes.STRAY_VOLUME
+    assert "local-lvm:vm-101-disk-2" not in {
+        r.summary.split(" ", 1)[0] for r in rows if r.kind == volumes.STRAY_VOLUME
     }
 
 
 def test_small_leftovers_on_one_storage_fold_into_one_row(provider, fake):
-    fake.data["/nodes/pve-1/storage/local-lvm/content"].append(
-        vol("local-lvm:vm-152-disk-0", 152, 1)
-    )
-    rows = recs(provider, onprem_min_savings_usd=10_000)
+    add_lv(fake, "pve-1", lv("vm-152-disk-0", 1))
+    rows = aged_recs(provider, onprem_min_savings_usd=10_000)
     ids = {
         r.resource.resource_id for r in rows
         if r.kind in (volumes.ORPHAN_VOLUME, volumes.STRAY_VOLUME)
     }
-    # two small ones on pve-1/local-lvm fold, a storage with one keeps it as it is
+    # two or more small ones on a storage fold, a storage with one keeps it as it is
     assert ids == {
-        "pve-1/local-lvm:small-leftovers", "ceph:vm-101-disk-2",
-        "pve-2/local-lvm:vm-100-disk-0",
+        "pve-1/local-lvm:small-leftovers", "pve-2/local-lvm:small-leftovers",
+        "pve-2/tank:subvol-170-disk-0",
     }
-    folded = next(r for r in rows if r.resource.resource_id.endswith("small-leftovers"))
+    folded = next(r for r in rows if r.resource.resource_id == "pve-1/local-lvm:small-leftovers")
     assert "vm-150-disk-0" in folded.summary and "vm-152-disk-0" in folded.summary
 
 
 def test_the_storage_gap_does_not_price_a_listed_leftover_twice(fake):
-    site = browse(fake)
     tuning = FinOpsTuning(onprem_unaccounted_min_gib=0, onprem_unaccounted_min_pct=0)
-    found = volumes.judge(site, tuning, datetime.now(UTC))
+    found, site = verdict(fake, onprem_unaccounted_min_gib=0, onprem_unaccounted_min_pct=0)
     without = _unaccounted_gib(site, tuning)
     with_rows = _unaccounted_gib(site, tuning, leftovers=found)
-    # 20 (orphan 150) + 16 (stray on ceph) + 32 (web-01's copy on pve-2)
-    assert with_rows.listed == Decimal(68) == sum(row.size_gib for row in found.leftovers)
-    assert with_rows.unexplained == without.unexplained - 68
+    # 20 (orphan 150) + 8 (stray of db-01) + 32 (web-01's copy on pve-2) + 3 (orphan 170)
+    assert with_rows.listed == Decimal(63) == sum(row.size_gib for row in found.leftovers)
+    assert with_rows.unexplained == without.unexplained - 63
     assert "orphan-volume / stray-volume" in with_rows.listed_credit

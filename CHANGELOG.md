@@ -11,9 +11,10 @@
   `required_tags` set, an untagged proxmox site can raise the showback warn
 - proxmox leftover volumes: `unused-disk` (a guest's `unusedN`), `orphan-volume`
   (named for a vmid no guest has) and `stray-volume` (its guest points at it from
-  nowhere), priced and taken off `unaccounted-storage`. the volume list needs
-  `VM.Config.Disk` next to PVEAuditor, pve hides guest volumes otherwise; without it
-  only `unused-disk` shows, and clont says which storages it couldn't judge
+  nowhere), priced and taken off `unaccounted-storage`. read-only: lvm, lvm-thin and
+  zfs are listed off the node report with PVEAuditor, ceph rbd isn't judged (pve lists
+  its guest volumes only to a token that may change them) and clont says so. an
+  `unusedN` a snapshot still holds names that snapshot
 
 ## 0.6.3
 

@@ -4,31 +4,31 @@ pve names a guest volume for its guest (`vm-101-disk-0`, `subvol-200-disk-1`), s
 listed volume says whose it is, and every guest config says what it uses. three shapes:
 
 * **unused-disk** — a config's `unusedN`: detached from the guest, kept by it, holding
-  its space. read off the config, so it works under PVEAuditor too; the size is the
-  storage's, and that list hides guest volumes from a token without more grants
+  its space. read off the config; the size only where the volume is listed
 * **orphan-volume** — named for a vmid no guest in the cluster has. a guest removed
   with "destroy unreferenced disks" off, or a restore that failed half way
 * **stray-volume** — named for a guest that exists, which points at it from nowhere:
   no disk, no `unusedN`, no snapshot, no pending change. a failed disk move, a copy a
   migration left on the old node, an import that never got attached
 
+clont reads with a read-only token, and pve's content list hides guest volumes from
+one. lvm, lvm-thin and zfs pools are listed off the node report instead (Sys.Audit);
+ceph rbd and the rest aren't judged, unless the token already sees their whole list.
+
 conservative, a false leftover is somebody's data:
 
-* a datastore whose list didn't come back judges nothing, and neither does one whose
-  list is missing a disk some guest names. that second check is how PVEAuditor shows up:
-  pve hides guest volumes from a caller without `VM.Config.Disk` on the guest or
-  `Datastore.Allocate` on the storage, so the list is short, not empty, and short by
-  exactly the disks the configs name. judged only where every one of them is listed
+* a datastore not listed whole judges nothing, and neither does one whose list is
+  missing a disk some guest names: that list is short, so it may be short a leftover too
 * a vmid whose guest is locked (clone, migrate, backup, rollback), named by a running
   task, on an offline node, or whose config, pending list or a snapshot didn't read is
   blind: its volumes get no verdict
 * a linked clone holds its template's base volume, a replication job holds the copy on
   its target node, cloud-init and saved vm state count like disks
-* a volume younger than `onprem_gc_min_age_days` is live. rbd and zfs don't say when a
-  volume was made, so there the age is how long passes have seen nothing point at it:
-  `seen` is that memory, kept by the provider. a one-shot run, or the first week after
-  a restart, judges nothing there. a volume that gets pointed at, or whose guest goes
-  blind, starts over
+* a volume younger than `onprem_gc_min_age_days` is live. the node report, rbd and zfs
+  don't say when a volume was made, so mostly the age is how long passes have seen
+  nothing point at it: `seen` is that memory, kept by the provider. a one-shot run, or
+  the first week after a restart, judges nothing there. a volume that gets pointed at,
+  or whose guest goes blind, starts over
 * shared storage another cluster reaches may hold that cluster's guests: a doubt on the
   finding, made a rule by the clean-up cautions (roadmap)
 """
@@ -66,6 +66,7 @@ class Leftover:
     vm: Vm | None = None  # the guest it belongs to: unused-disk, stray-volume
     slot: str = ""  # `unused0`
     doubts: tuple[str, ...] = ()
+    snapshots: tuple[str, ...] = ()  # snapshots that still name it, pve frees it after them
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,11 +103,11 @@ def judge(
     judged = []
     for uid, ds in sorted(stores.items()):
         if uid not in index.listed:
-            skipped[ds.name] = "its volume list didn't come back"
+            skipped[ds.name] = index.unlisted.get(uid, "its volume list didn't come back")
         elif uid in hidden:
             skipped[ds.name] = (
-                f"its list is missing {hidden[uid]} disk(s) the guests name, the token "
-                "can't see guest volumes (needs VM.Config.Disk or Datastore.Allocate)"
+                f"its list is missing {hidden[uid]} disk(s) the guests name, so it may "
+                "be missing leftovers too"
             )
         else:
             judged.append(uid)
@@ -168,6 +169,7 @@ def judge(
                     created=listed.created if listed else None,
                     vm=vm,
                     slot=slot,
+                    snapshots=index.held.get(key, ()),
                 )
             )
     return Verdict(

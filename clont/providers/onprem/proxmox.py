@@ -58,6 +58,11 @@ QEMU_DISK = re.compile(r"^(ide|sata|scsi|virtio|efidisk|tpmstate|unused)\d+$")
 LXC_DISK = re.compile(r"^(rootfs|mp\d+|unused\d+)$")
 _SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([KMGT]?)\s*$", re.IGNORECASE)
 _UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+# how pve names a guest volume: `vm-101-disk-0`, `base-9000-disk-1`, `subvol-200-disk-0`
+_GUEST_NAME = re.compile(r"^(vm|base|subvol|basevol)-(\d+)-\S+$")
+# storages whose every guest volume the node report lists, Sys.Audit is enough
+REPORT_TYPES = frozenset({"lvmthin", "lvm", "zfspool"})
+_PCT = re.compile(r"^\d+(?:\.\d+)?$")
 # same as metrics.MIN_SAMPLES, two days of history, in seconds so any rrd step works
 MIN_HISTORY_SECONDS = 2 * 86400
 # rrd fractions -> metrics' hundredths of a percent
@@ -187,13 +192,15 @@ class ProxmoxInventory:
             else:
                 name, kind = hosts[0].name, "host"
             pools = (Pool(name, kind, None, tuple(hosts), stores, placed),)
+        guest_volumes = None
+        if browse:
+            listing = self._listing(datastores, listing)
+            guest_volumes = self._guest_volumes(vms, configs, datastores, listing, online)
         site = SiteInventory(
             pools=pools,
             orphan_vms=tuple(vm for vm in vms if vm.host not in names),
             datastores=stores,
-            volumes=(
-                self._guest_volumes(vms, configs, datastores, listing, online) if browse else None
-            ),
+            volumes=guest_volumes,
         )
         if usage_window_days > 0:
             samples, min_samples = self.samples(site.vms(), usage_window_days, online)
@@ -316,10 +323,9 @@ class ProxmoxInventory:
         """datastore uid -> datastore, volid -> (size, used) off the content lists, and the
         guest volumes listed with the datastores whose list came back at all.
 
-        pve hides a guest volume from a caller without `VM.Config.Disk` on its guest or
-        `Datastore.Allocate` on the storage, so under PVEAuditor the list holds isos and
-        templates only. a hidden volume is still there: `volumes.judge` checks every
-        reference resolves before it calls anything on a datastore a leftover
+        pve lists a guest volume only to a token that may change it (`VM.Config.Disk` on
+        the guest, `Datastore.Allocate` on the storage), so under PVEAuditor the list holds
+        isos and templates only. `_listing` fills in what the node report shows
         """
         out: dict[str, Datastore] = {}
         mounts: dict[str, list[str]] = {}
@@ -379,12 +385,95 @@ class ProxmoxInventory:
             out[uid] = replace(ds, mount_hosts=tuple(sorted(set(mounts.get(uid, ())))))
         return out, volumes, (listed, answered)
 
+    def _listing(
+        self, datastores: dict[str, Datastore], listing: tuple[list[Volume], set[str]]
+    ) -> tuple[list[Volume], set[str], dict[str, str]]:
+        """every guest volume a read-only token can see, the datastores listed whole, and
+        why the rest aren't.
+
+        a thin lvm, plain lvm or zfs pool is read off the node report (`# lvs`,
+        `# zfs list`), which Sys.Audit gets whole. any other storage counts only if this
+        token happens to see every guest volume in its content list. clont never asks for
+        the privileges that takes, they can change disks
+        """
+        listed, answered = listing
+        by_key = {v.key: v for v in listed}
+        found: dict[str, Volume] = {}
+        whole: set[str] = set()
+        why: dict[str, str] = {}
+        defined = self._soft("/storage")
+        config = (
+            {_text(r.get("storage")): r for r in _rows(defined)}
+            if isinstance(defined, list)
+            else None
+        )
+        reports: dict[str, str | None] = {}
+        everything: dict | None = None
+        for uid, ds in sorted(datastores.items()):
+            sid = uid.rsplit("/", 1)[-1]
+            kind = ds.kind or ""
+            if kind in REPORT_TYPES and config is not None and sid in config:
+                node = ds.mount_hosts[0] if ds.mount_hosts else ""
+                if node not in reports:
+                    found_report = self._soft(f"/nodes/{node}/report") if node else None
+                    reports[node] = found_report if isinstance(found_report, str) else None
+                rows = _report_volumes(reports[node] or "", config[sid])
+                if rows is None:
+                    why[uid] = f"the node report of {node or 'its node'} didn't come back"
+                    continue
+                for name, size in rows:
+                    volid = f"{sid}:{name}"
+                    key = _volume_key(uid, volid)
+                    # a token that may list it knows when it was made, the report doesn't
+                    known = by_key.get(key)
+                    found[key] = Volume(
+                        key=key,
+                        volid=volid,
+                        datastore=uid,
+                        vmid=_name_vmid(name),
+                        size_gib=Decimal(size) / BYTES_PER_GIB,
+                        created=known.created if known else None,
+                    )
+                whole.add(uid)
+                continue
+            if uid not in answered:
+                why[uid] = "its volume list didn't come back"
+                continue
+            if everything is None:
+                everything = self._soft("/access/permissions") or {}
+            if not self._lists_guest_volumes(sid, everything):
+                why[uid] = (
+                    f"pve lists the guest volumes of {kind or 'this'} storage only to a "
+                    "token that may change them, and clont reads with a read-only one"
+                )
+                continue
+            for volume in listed:
+                if volume.datastore == uid:
+                    found[volume.key] = volume
+            whole.add(uid)
+        return sorted(found.values(), key=lambda v: v.key), whole, why
+
+    def _lists_guest_volumes(self, sid: str, everything: dict) -> bool:
+        """the content list holds every guest volume: Datastore.Allocate on the storage, or
+        VM.Config.Disk on every guest path"""
+        path = f"/storage/{sid}"
+        privs = self._soft("/access/permissions", path=path)
+        held = privs.get(path) if isinstance(privs, dict) else None
+        if isinstance(held, dict) and held.get("Datastore.Allocate"):
+            return True
+        guests = {
+            p: v for p, v in everything.items() if p == "/vms" or str(p).startswith("/vms/")
+        }
+        return "/vms" in guests and all(
+            isinstance(v, dict) and v.get("VM.Config.Disk") for v in guests.values()
+        )
+
     def _guest_volumes(
         self,
         vms: list[Vm],
         configs: dict[str, dict | None],
         datastores: dict[str, Datastore],
-        listing: tuple[list[Volume], set[str]],
+        listing: tuple[list[Volume], set[str], dict[str, str]],
         online: set[str],
     ) -> GuestVolumes:
         """what every guest points at, from its config, snapshots and pending changes.
@@ -394,7 +483,7 @@ class ProxmoxInventory:
         running task names, its volumes are moving. a task list or replication list that
         doesn't come back judges nothing, an unseen restore or replica reads as a leftover
         """
-        found, answered = listing
+        found, answered, unlisted = listing
         busy = self._busy(online)
         replicas = self._replicas()
         if busy is None or replicas is None:
@@ -402,6 +491,7 @@ class ProxmoxInventory:
                 "%s: task or replication list unreadable, leftover volumes not judged",
                 self.endpoint,
             )
+            unlisted = dict.fromkeys(datastores, "the task or replication list didn't come back")
             answered = set()
         elif not self._sees_all_guests():
             # a guest hidden from the token points at volumes nobody here knows of
@@ -411,11 +501,13 @@ class ProxmoxInventory:
                 self.endpoint,
                 self._user,
             )
+            unlisted = dict.fromkeys(datastores, "the token may not see every guest")
             answered = set()
         replicas = replicas or {}
         refs: dict[str, frozenset[str]] = {}
         unused: dict[str, tuple[tuple[str, str, str], ...]] = {}
         expected: set[str] = set()
+        held: dict[str, list[str]] = {}
         blind = set(busy or ())
         for vm in vms:
             kind, vmid = vm.uid.split("/", 1)
@@ -424,27 +516,31 @@ class ProxmoxInventory:
             if config is None or node not in online or config.get("lock"):
                 blind.add(vmid)
                 continue
-            views = [config]
+            views: list[tuple[str, dict]] = [("", config)]
             pending = self._soft(f"/nodes/{node}/{kind}/{vmid}/pending")
             if pending is None:
                 blind.add(vmid)
                 continue
             # the current value and the one a reboot applies, both are the guest's
             for field_ in ("value", "pending"):
-                views.append({_text(r.get("key")): r.get(field_) for r in _rows(pending)})
+                views.append(("", {_text(r.get("key")): r.get(field_) for r in _rows(pending)}))
             for snap in vm.snapshots:
                 taken = self._soft(f"/nodes/{node}/{kind}/{vmid}/snapshot/{snap.name}/config")
                 if not isinstance(taken, dict):
                     blind.add(vmid)
                     break
-                views.append(taken)
+                views.append((snap.name, taken))
             if vmid in blind:
                 continue
             nodes = (node, *replicas.get(vmid, ()))
             keys: set[str] = set()
-            for view in views:
+            for snapshot, view in views:
                 for volid in _volume_refs(kind, view):
-                    keys |= _ref_keys(volid, nodes, datastores)
+                    found_keys = _ref_keys(volid, nodes, datastores)
+                    keys |= found_keys
+                    if snapshot:
+                        for key in found_keys:
+                            held.setdefault(key, []).append(snapshot)
             refs[vm.uid] = frozenset(keys)
             expected.update(
                 _resolve(volid, node, datastores) for _, volid, _ in _disks(kind, config)
@@ -463,7 +559,9 @@ class ProxmoxInventory:
             unused=unused,
             blind=frozenset(blind),
             listed=frozenset(answered),
+            unlisted={uid: unlisted[uid] for uid in sorted(unlisted) if uid not in answered},
             expected=frozenset(expected),
+            held={key: tuple(dict.fromkeys(names)) for key, names in held.items()},
         )
 
     def _sees_all_guests(self) -> bool:
@@ -705,6 +803,80 @@ def _bytes(value: object) -> int:
     if not match:
         return 0
     return int(Decimal(match.group(1)) * _UNITS[match.group(2).upper()])
+
+
+def _report_section(report: str, command: str) -> list[str] | None:
+    """the output lines of one command in a node report (`# lvs` ... up to the next `# `)"""
+    lines = report.splitlines()
+    try:
+        start = lines.index(f"# {command}")
+    except ValueError:
+        return None
+    out = []
+    for line in lines[start + 1 :]:
+        if line.startswith("# "):
+            break
+        out.append(line)
+    return out
+
+
+def _report_volumes(report: str, storage: dict) -> list[tuple[str, int]] | None:
+    """(name, bytes it holds) per guest volume of an lvm or zfs storage, off the node
+    report. none when the report has no such section"""
+    kind = _text(storage.get("type"))
+    if kind in ("lvmthin", "lvm"):
+        lines = _report_section(report, "lvs")
+        if lines is None:
+            return None
+        vg, pool = _text(storage.get("vgname")), _text(storage.get("thinpool"))
+        out = []
+        for line in lines:
+            # LV VG Attr LSize Pool Origin Data% ..., blank columns leave no token
+            cols = line.split()
+            if len(cols) < 4 or cols[1] != vg or not _GUEST_NAME.match(cols[0]):
+                continue
+            size = _report_bytes(cols[3])
+            thin = cols[2].startswith("V")
+            if kind == "lvm":
+                # a thin volume or the pool itself belongs to an lvmthin storage
+                if not thin and not cols[2].startswith("t"):
+                    out.append((cols[0], size))
+                continue
+            if not thin or len(cols) < 5 or cols[4] != pool:
+                continue
+            # a linked clone names its base as origin. no data% when it isn't active
+            rest = cols[5:]
+            if rest and not _PCT.match(rest[0]):
+                rest = rest[1:]
+            if rest and _PCT.match(rest[0]):
+                size = int(size * Decimal(rest[0]) / 100)
+            out.append((cols[0], size))
+        return out
+    if kind == "zfspool":
+        lines = _report_section(report, "zfs list")
+        if lines is None:
+            return None
+        parent = _text(storage.get("pool"))
+        out = []
+        for line in lines:
+            cols = line.split()  # NAME USED AVAIL REFER MOUNTPOINT
+            if len(cols) < 2:
+                continue
+            head, _, name = cols[0].rpartition("/")
+            if head == parent and _GUEST_NAME.match(name):
+                out.append((name, _report_bytes(cols[1])))
+        return out
+    return None
+
+
+def _report_bytes(value: str) -> int:
+    # lvs `<17.31g`, zfs `96.4G` / `0B`, both binary units
+    return _bytes(value.lstrip("<").removesuffix("B").removesuffix("b"))
+
+
+def _name_vmid(name: str) -> str:
+    match = _GUEST_NAME.match(name)
+    return match.group(2) if match else ""
 
 
 def _ds_uid(storage: str, node: str, shared: bool) -> str:

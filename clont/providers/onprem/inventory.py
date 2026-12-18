@@ -357,8 +357,14 @@ class GuestVolumes:
     unused: dict[str, tuple[tuple[str, str, str], ...]] = field(default_factory=dict)
     # vmids nothing is judged for: config unreadable, node offline, locked, a task running
     blind: frozenset[str] = frozenset()
-    # datastore uids whose content list came back. a failed list is not an empty one
+    # datastore uids listed whole: the node report, or a content list that hides nothing,
+    # a failed list is not an empty one
     listed: frozenset[str] = frozenset()
+    # datastore uid -> why it isn't listed whole
+    unlisted: dict[str, str] = field(default_factory=dict)
+    # volume key -> the snapshots that name it. pve won't free such a volume, not even a
+    # detached one, until those snapshots are gone
+    held: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 # a template was used: cloned or deployed from, failed attempts included. -> the field

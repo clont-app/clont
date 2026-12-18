@@ -688,14 +688,23 @@ def unused_findings(
         if row.size_gib is None:
             monthly = Decimal(0)
             held = (
-                "its size is hidden from this token (pve lists a guest volume only with "
-                "VM.Config.Disk on the guest), so it counts $0"
+                "its size isn't readable with a read-only token on that storage, so it "
+                "counts $0"
             )
         else:
             monthly = row.size_gib * storage_rate
             if monthly < floor:
                 continue
             held = f"~{_gib_fine(row.size_gib)} GiB still held{where}"
+        if row.snapshots:
+            # pve refuses the removal: "volume is still in use (snapshot?)"
+            names = ", ".join(row.snapshots)
+            how = (
+                f"snapshot {names} still holds it, so pve frees it only once "
+                f"{'that snapshot is' if len(row.snapshots) == 1 else 'those are'} removed"
+            )
+        else:
+            how = "if its data isn't needed, it is reclaimed from the guest's hardware tab"
         out.append(
             Finding(
                 kind=volumes.UNUSED_DISK,
@@ -703,8 +712,7 @@ def unused_findings(
                 region=pool.key,
                 summary=(
                     f"{row.vm.name} keeps {row.volid} as {row.slot}: detached from the guest "
-                    f"and likely unused, {held}. check nobody means to reattach it; if its "
-                    "data isn't needed, it is reclaimed from the guest's hardware tab"
+                    f"and likely unused, {held}. check nobody means to reattach it; {how}"
                 ),
                 monthly=monthly,
                 approximate=True,
@@ -768,7 +776,7 @@ def volume_findings(
         if row.seen:
             held = (
                 f"~{_gib_fine(row.size_gib)} GiB, unreferenced since clont first saw it "
-                f"{age} ago ({ds.name} keeps no create time)"
+                f"{age} ago (no create time is readable on {ds.name})"
             )
         else:
             held = f"~{_gib_fine(row.size_gib)} GiB, created {age} ago"
