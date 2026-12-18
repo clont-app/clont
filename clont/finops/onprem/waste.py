@@ -406,8 +406,9 @@ def usage_findings(
         row = usage.get(vm.uid)
         if row is None or not vm.running:
             continue
-        monthly = Decimal(vm.vcpu) * cpu_rate + vm.ram_gib * ram_rate
-        if row.cpu_pct <= idle_cpu and row.ram_pct <= idle_ram:
+        billed = vm.billed_vcpu(row.vcpu)
+        monthly = billed * cpu_rate + vm.ram_gib * ram_rate
+        if _cpu_pct(vm, row) <= idle_cpu and row.ram_pct <= idle_ram:
             if monthly < floor:
                 continue
             out.append(
@@ -416,9 +417,9 @@ def usage_findings(
                     resource_id=labels[vm.uid],
                     region=pool.key,
                     summary=(
-                        f"{vm.name} ran at {row.cpu_pct:.1f}% cpu and {row.ram_pct:.1f}% ram "
+                        f"{vm.name} ran at {_cpu_seen(vm, row)} and {row.ram_pct:.1f}% ram "
                         f"(p95 over {row.samples} samples) — switching it off returns "
-                        f"{vm.vcpu} vcpu and {_gib(vm.ram_gib)} GiB to the pool. its "
+                        f"{_vcpu(vm, billed)} and {_gib(vm.ram_gib)} GiB to the pool. its "
                         f"{_gib(vm.committed_gib)} GiB of disk stays, so that part is not in "
                         "the saving"
                     ),
@@ -431,7 +432,7 @@ def usage_findings(
         if fit is None:
             continue
         vcpu, ram_gib = fit
-        saving = Decimal(vm.vcpu - vcpu) * cpu_rate + (vm.ram_gib - ram_gib) * ram_rate
+        saving = (billed - vcpu) * cpu_rate + (vm.ram_gib - ram_gib) * ram_rate
         # a zero floor must not let a $0 shrink through
         if saving <= 0 or saving < floor:
             continue
@@ -442,9 +443,9 @@ def usage_findings(
                 region=pool.key,
                 summary=(
                     f"{vm.name} peaked at {_gib(row.vcpu)} vcpu and {_gib(row.ram_gib)} GiB "
-                    f"(p95 over {row.samples} samples) on {vm.vcpu} vcpu / "
-                    f"{_gib(vm.ram_gib)} GiB — {vcpu} vcpu / {_gib(ram_gib)} GiB leaves the "
-                    f"peak at {tuning.onprem_rightsize_target_pct:.0f}% of the new size"
+                    f"(p95 over {row.samples} samples) on {_size(vm, billed, vm.ram_gib)} — "
+                    f"{_size(vm, vcpu, ram_gib)} leaves the peak at "
+                    f"{tuning.onprem_rightsize_target_pct:.0f}% of the new size"
                 ),
                 monthly=saving,
                 uid=vm.uid,
@@ -453,19 +454,53 @@ def usage_findings(
     return out
 
 
-def _rightsize(vm: Vm, row: Usage, target: Decimal) -> tuple[int, Decimal] | None:
+def _rightsize(vm: Vm, row: Usage, target: Decimal) -> tuple[Decimal, Decimal] | None:
     """The smallest whole vcpu / whole GiB that leaves the p95 at `target` of it.
 
     Rounded up, and never below one vcpu or one GiB: a vm that fits in nothing is still a
-    vm. None when neither number moves — then there is nothing to advise.
+    vm. None when neither number moves — then there is nothing to advise. an lxc with no
+    core limit is billed on its p95 already, so only its ram can move
     """
-    vcpu = max(1, int(_ceil_decimal(row.vcpu / target)))
+    billed = vm.billed_vcpu(row.vcpu)
+    vcpu = max(Decimal(1), _ceil_decimal(row.vcpu / target))
     ram_gib = max(Decimal(1), _ceil_decimal(row.ram_gib / target))
-    vcpu = min(vcpu, vm.vcpu)
+    vcpu = billed if vm.cpu_unbounded else min(vcpu, billed)
     ram_gib = min(ram_gib, vm.ram_gib)
-    if vcpu == vm.vcpu and ram_gib == vm.ram_gib:
+    if vcpu == billed and ram_gib == vm.ram_gib:
         return None
     return vcpu, ram_gib
+
+
+def _cpu_pct(vm: Vm, row: Usage) -> Decimal:
+    """the cpu % idle is judged on. an lxc with no core limit is measured against its
+    whole node, so 0.5 cores of 64 would read as idle: there it is the % of one core"""
+    if vm.cpu_unbounded:
+        return min(row.vcpu * _HUNDRED, _HUNDRED)
+    return row.cpu_pct
+
+
+def _cpu_seen(vm: Vm, row: Usage) -> str:
+    if vm.cpu_unbounded:
+        return f"{_cores(row.vcpu)} cores (no core limit)"
+    return f"{row.cpu_pct:.1f}% cpu"
+
+
+def _vcpu(vm: Vm, billed: Decimal) -> str:
+    if vm.cpu_unbounded:
+        return f"the {_cores(billed)} cores it is billed for (its p95, no core limit)"
+    return f"{_cores(billed)} vcpu" if vm.cpu_limit is not None else f"{vm.vcpu} vcpu"
+
+
+def _size(vm: Vm, vcpu: Decimal, ram_gib: Decimal) -> str:
+    if vm.cpu_unbounded:
+        return f"{_gib(ram_gib)} GiB (no core limit)"
+    cores = _cores(vcpu) if vm.cpu_limit is not None else f"{vcpu:f}"
+    return f"{cores} vcpu / {_gib(ram_gib)} GiB"
+
+
+def _cores(value: Decimal) -> str:
+    # a container's p95 is often a fraction of a core
+    return f"{float(value):.2f}".rstrip("0").rstrip(".") or "0"
 
 
 def _ceil_decimal(value: Decimal) -> Decimal:

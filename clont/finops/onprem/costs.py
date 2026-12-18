@@ -85,6 +85,7 @@ class OnPremCostCollector:
         if failed and not records:
             raise ConfigError(f"no pool could be priced: {', '.join(failed)}")
         self._log_leftovers(site)
+        self._log_cpu_rule(site)
         return records
 
     def recommendations(self, period: Period) -> list[Recommendation]:
@@ -130,7 +131,8 @@ class OnPremCostCollector:
                     "disk_gib": _num(vm.committed_gib),
                     "disk_promised_gib": _num(vm.disk_gib),
                 }
-                | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid]),
+                | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid])
+                | _cpu_dimensions(vm, measured.get(vm.uid)),
             )
             for vm in pool.vms
         ]
@@ -171,6 +173,22 @@ class OnPremCostCollector:
         # own total can land a cent or two off the sum of its lines; an invoice does too
         day = Decimal(str(monthly)) * _DAY_SHARE
         return Money(amount=day.quantize(_CENT, rounding=ROUND_HALF_UP), currency=_USD)
+
+    def _log_cpu_rule(self, site: SiteInventory) -> None:
+        """the lxc that hold no cores, and what they are billed on instead"""
+        free = [vm for vm in site.vms() if vm.cpu_unbounded and vm.running]
+        if not free:
+            return
+        measured = [vm.name for vm in free if vm.uid in site.usage]
+        not_yet = [vm.name for vm in free if vm.uid not in site.usage]
+        log.info(
+            "%s: %d lxc with no core limit, billed on p95 cores: %s; on ram and disk only "
+            "until measured: %s",
+            self._provider.alias,
+            len(free),
+            ", ".join(measured) or "none",
+            ", ".join(not_yet) or "none",
+        )
 
     def _log_leftovers(self, site: SiteInventory) -> None:
         """What belongs to no pool. Findings later, a line in the log now."""
@@ -246,6 +264,18 @@ def _measured_dimensions(row: Usage | None, priced: dict) -> dict[str, str]:
         # the same monthly figures the cost is derived from, so the split is checkable
         "used_monthly": _num(priced["used"]),
         "waste_monthly": _num(priced["waste"]),
+    }
+
+
+def _cpu_dimensions(vm, row: Usage | None) -> dict[str, str]:
+    """an lxc not billed on whole vcpu says how it is: its cpulimit, its p95 cores, or
+    ram and disk only while it has no history. nothing for every other vm"""
+    rule = vm.cpu_rule(row is not None)
+    if rule is None:
+        return {}
+    return {
+        "cpu_rule": rule,
+        "billed_vcpu": _num(vm.billed_vcpu(row.vcpu if row is not None else None)),
     }
 
 

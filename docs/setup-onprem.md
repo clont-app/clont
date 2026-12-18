@@ -359,6 +359,12 @@ onprem:
   storages that can't hold guest disks (iso/backup only) aren't counted.
 - usage comes from each guest's rrd (week or month series), so idle/rightsize
   work. snapshots are found, but proxmox doesn't say their size.
+- an lxc is billed on its `cores`. one with only a `cpulimit` is billed on that
+  fraction (1.5 cores). one with neither may use every core of its node and holds
+  none, so it is billed on its p95 cores once measured, and on ram and disk only
+  before that (two days of rrd). its cost record says which (`cpu_rule`: `cpulimit`,
+  `p95`, `ram+disk`, and `billed_vcpu`), and idle is judged on the share of one core
+  it used, not of the node.
 - not on proxmox yet: template clone history, cns.
 
 **leftover volumes.** pve names every guest volume for its guest

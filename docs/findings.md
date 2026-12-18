@@ -249,8 +249,8 @@ the disk it **occupies**, never the thin promise.
 |---|---|
 | `stopped-vm` | powered off, still holding its disk blocks |
 | `template-disk` | same, for a golden image nobody is going to boot. on a vcenter it adds `last cloned <date>` or `never cloned in the last N days of event history` (N = how far back vcenter still holds events) — none for a template younger than that, or on a standalone esxi |
-| `idle-vm` | powered on, ran at nothing all window — on cpu **and** ram |
-| `rightsize-vm` | busy enough to keep, more vcpu / ram than its p95 ever needed |
+| `idle-vm` | powered on, ran at nothing all window — on cpu **and** ram. a proxmox lxc with no core limit is idle on the share of one core it used |
+| `rightsize-vm` | busy enough to keep, more vcpu / ram than its p95 ever needed. an lxc with no core limit is billed on its p95 already, so only its ram moves |
 | `zombie-host` | powered on, in the cluster, carrying no load |
 | `powered-off-host` | still in the capex and still licensed, so still billed |
 | `unaccounted-storage` | datastore space no vm claims — isos, orphaned vmdks, dead folders |

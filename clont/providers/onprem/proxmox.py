@@ -661,8 +661,7 @@ class ProxmoxInventory:
             # no config read, the cluster's own number is all there is
             disk = committed = _int(row.get("maxdisk"))
 
-        vcpu = _int(config.get("cores")) if kind == "lxc" and config.get("cores") else 0
-        vcpu = vcpu or _int(row.get("maxcpu"))
+        vcpu, cpu_limit, unbounded = _guest_cpu(kind, config, row)
         ram = _int(row.get("maxmem"))
         # both ride on the cluster resource row, no extra call. the config carries the same
         # tags, the row is used so a guest on an offline node still has its owner
@@ -684,6 +683,8 @@ class ProxmoxInventory:
             tags=owner_tags(row.get("tags"), self._tag_keys, pool),
             pool=pool,
             created=_meta_ctime(config.get("meta")),
+            cpu_limit=cpu_limit,
+            cpu_unbounded=unbounded,
         )
 
     def _call(
@@ -984,6 +985,23 @@ def _rows(value: object) -> list[dict]:
 
 def _text(value: object) -> str:
     return "" if value is None else str(value).strip()
+
+
+def _guest_cpu(kind: str, config: dict, row: dict) -> tuple[int, Decimal | None, bool]:
+    """whole vcpu, an lxc's cpulimit, and whether it has no cpu limit at all. pve's own
+    `cpus` for an lxc is `cores`, else `cpulimit`, else every core of its node"""
+    if kind != "lxc" or not config:
+        # no config read: the cluster's number is all there is
+        return _int(row.get("maxcpu")), None, False
+    if config.get("cores"):
+        return _int(config.get("cores")), None, False
+    try:
+        limit = Decimal(str(config.get("cpulimit") or 0))
+    except ArithmeticError:
+        limit = Decimal(0)
+    if limit.is_finite() and limit > 0:
+        return max(1, math.ceil(limit)), limit, False
+    return _int(row.get("maxcpu")), None, True
 
 
 def _int(value: object) -> int:

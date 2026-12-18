@@ -174,12 +174,36 @@ class Vm:
     pool: str | None = None
     # when it was made, where the hypervisor says: proxmox qemu's `meta`
     created: datetime | None = None
+    # a proxmox lxc's `cpulimit` when it sets no `cores`: cpu time in cores (1.5), the
+    # share it is billed for. `vcpu` is then the whole cores that rounds up to
+    cpu_limit: Decimal | None = None
+    # an lxc with neither may use every core of its node, which `vcpu` says then. it
+    # holds none of them, so it is billed on its p95 cores, or ram and disk only while
+    # nothing measured it
+    cpu_unbounded: bool = False
 
     @property
     def running(self) -> bool:
         return self.powered_on and not self.template
 
-    def provisioned(self) -> dict[str, Decimal]:
+    @property
+    def cpus(self) -> Decimal:
+        """what its cpu % is a share of: its vcpu, or an lxc's cpulimit"""
+        return self.cpu_limit if self.cpu_limit is not None else Decimal(self.vcpu)
+
+    def billed_vcpu(self, used: Decimal | None = None) -> Decimal:
+        """the cores it is billed for while it runs. `used` is its measured p95"""
+        if self.cpu_unbounded:
+            return used if used is not None else Decimal(0)
+        return self.cpus
+
+    def cpu_rule(self, measured: bool) -> str | None:
+        """how its cpu is billed when it isn't whole vcpu, for the report"""
+        if self.cpu_unbounded:
+            return "p95" if measured else "ram+disk"
+        return "cpulimit" if self.cpu_limit is not None else None
+
+    def provisioned(self, used_vcpu: Decimal | None = None) -> dict[str, Decimal]:
         """This vm's row for `rates.allocate()` — cpu and ram only while it runs.
 
         storage is what the vm *occupies*, not what it promised. a thin disk eats blocks
@@ -188,7 +212,7 @@ class Vm:
         the promise is a risk, and `thin-overcommit` is where it is reported.
         """
         return {
-            "vcpu": Decimal(self.vcpu) if self.running else Decimal(0),
+            "vcpu": self.billed_vcpu(used_vcpu) if self.running else Decimal(0),
             "ram_gib": self.ram_gib if self.running else Decimal(0),
             "disk_gib": self.committed_gib,
         }
@@ -249,7 +273,8 @@ class Pool:
 
     @staticmethod
     def _vm_row(vm: Vm, row: Usage | None) -> dict:
-        out = {"name": vm.uid, "provisioned": {k: str(v) for k, v in vm.provisioned().items()}}
+        provisioned = vm.provisioned(row.vcpu if row is not None else None)
+        out = {"name": vm.uid, "provisioned": {k: str(v) for k, v in provisioned.items()}}
         if row is not None:
             out["used"] = {k: str(v) for k, v in row.used(vm.committed_gib).items()}
         return out

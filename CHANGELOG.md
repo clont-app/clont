@@ -21,6 +21,9 @@
   storage. `inventory.shared_storages` takes a storage clont can't see the other side of
   out of judging. a volume older than its qemu guest's create time says the vmid was
   likely reused
+- proxmox lxc cpu rule: a container with no core limit was billed on its node's every
+  core. now it is billed on its p95 cores once measured and on ram and disk only before
+  that, a `cpulimit` on its fraction, and the cost record says which (`cpu_rule`)
 
 ## 0.6.3
 

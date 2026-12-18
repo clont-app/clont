@@ -96,7 +96,7 @@ def usage_rows(
         cpu_pct = _clamp_pct(percentile(cpu, quantile))
         ram_pct = _clamp_pct(percentile(ram, quantile))
         rows[vm.uid] = Usage(
-            vcpu=Decimal(vm.vcpu) * cpu_pct / 100,
+            vcpu=vm.cpus * cpu_pct / 100,
             ram_gib=vm.ram_gib * ram_pct / 100,
             cpu_pct=cpu_pct,
             ram_pct=ram_pct,
