@@ -111,6 +111,8 @@ step by step: [docs/setup-onprem.md](docs/setup-onprem.md).
 
 ### before you install: aws
 
+![clont scanning a sample aws account](docs/img/demo-aws.gif)
+
 clont sees nothing until aws lets it in, so do these two in the aws console
 before `pip install` or `helm`:
 
