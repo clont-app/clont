@@ -287,7 +287,7 @@ def split_tag(tag: str, keys: tuple[str, ...] | list[str]) -> tuple[str, str]:
     """
     tag = tag.strip()
     low = tag.lower()
-    for key in sorted({k.lower() for k in keys if k.strip()}, key=len, reverse=True):
+    for key in sorted({k.strip().lower() for k in keys if k.strip()}, key=len, reverse=True):
         if len(low) > len(key) + 1 and low.startswith(key) and low[len(key)] in _TAG_SEPARATORS:
             return key, tag[len(key) + 1 :]
     return low, ""
@@ -301,7 +301,8 @@ def owner_tags(
     text = raw if isinstance(raw, str) else ""
     pairs = {split_tag(t, keys) for t in re.split(r"[;,\s]+", text) if t.strip()}
     if pool:
-        pairs.add(("pool", pool))
+        # membership is the fact, a `pool-x` tag only a label: one pool value, not two
+        pairs = {p for p in pairs if p[0] != "pool"} | {("pool", pool)}
     return tuple(sorted(pairs))
 
 

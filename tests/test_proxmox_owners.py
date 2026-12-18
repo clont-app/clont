@@ -99,6 +99,21 @@ def test_owner_tags_adds_the_pool_and_drops_duplicates():
     assert owner_tags(None, DEFAULT_TAG_KEYS) == ()
 
 
+def test_a_key_list_from_yaml_is_trimmed():
+    assert split_tag("owner-alice", [" Owner ", ""]) == ("owner", "alice")
+
+
+def test_pool_membership_beats_a_pool_tag():
+    # an operator who lists `pool` as a key and also tags `pool-old`: the real pool wins,
+    # or showback and routing would each pick one of two values
+    keys = (*DEFAULT_TAG_KEYS, "pool")
+    assert owner_tags("pool-old;env-prod", keys, "payments") == (
+        ("env", "prod"), ("pool", "payments"),
+    )
+    # no membership: the tag is all there is, so it stays
+    assert owner_tags("pool-old", keys) == (("pool", "old"),)
+
+
 def test_the_collector_reads_tags_and_pools_off_the_resource_row(provider, fake):
     found = vms(provider)
     assert found["web-01"].tags == (
