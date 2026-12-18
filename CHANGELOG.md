@@ -1,6 +1,6 @@
 # changelog
 
-## unreleased
+## 0.6.3
 
 ### features
 
@@ -10,6 +10,11 @@
   `role_arn` is optional in the yaml too
 - proxmox ve as an on-prem backend: `inventory.kind: proxmox`, read over the rest api
   with a `PVEAuditor` token, priced and checked for waste like a vcenter site
+
+### other
+
+- pypi summary leads with vmware, same as the readme
+- ci runs the tests on python 3.12, 3.13 and 3.14
 
 ## 0.6.2
 

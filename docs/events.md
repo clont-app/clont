@@ -69,7 +69,7 @@ the daemon also sends its own pulse, `kind: heartbeat`, every
 so a restart shows up too:
 
 ```
-clont 0.6.2 started
+clont 0.6.3 started
 1 cycle(s), 0 failed; 28 event(s) evaluated; no collector failed
 
 clont alive, last 8h
