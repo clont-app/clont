@@ -34,7 +34,8 @@ SECRET = "5f0c6a4e-0000-4000-8000-000000000000"
 def node_status(cores, sockets, ram_gib):
     return {
         "cpuinfo": {
-            "cores": cores,
+            # pve reports cores summed over sockets
+            "cores": cores * sockets,
             "sockets": sockets,
             "cpus": cores * sockets * 2,
             "model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
@@ -249,8 +250,15 @@ def test_a_three_node_cluster_is_one_pool(fake):
     assert (pool.name, pool.kind, pool.key) == ("lab-pve", "cluster", "lab-pve")
     assert [h.name for h in pool.hosts] == ["pve-1", "pve-2", "pve-3"]
     one = pool.hosts[0]
-    # cores times sockets, never threads
+    # total cores, never threads
     assert (one.cores, one.threads, one.ram_gib, one.version) == (4, 8, Decimal(32), "9.1.1")
+
+
+def test_a_two_socket_node_is_not_counted_twice(fake):
+    fake.data["/nodes/pve-1/status"] = node_status(16, 2, 256)
+    site, _ = read()
+    one = site.pools[0].hosts[0]
+    assert (one.cores, one.threads) == (32, 64)
 
 
 def test_an_offline_node_is_a_powered_off_host(fake):

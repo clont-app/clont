@@ -252,7 +252,7 @@ monitoring:
 
 # clont's own pulse. every_hours posts "clont alive, N cycles, M collectors
 # failing" to every channel above, whatever its min_severity — the first one
-# goes out at start. On by default every 8h, 0 turns it off. A dead clont sends
+# goes out at start. on by default every 8h, 0 turns it off. a dead clont sends
 # nothing, and a missing message is easy to miss, so ping_url is hit after every
 # good cycle: point it at a healthchecks.io style check and silence becomes an alert.
 # heartbeat:

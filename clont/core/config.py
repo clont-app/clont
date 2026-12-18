@@ -14,7 +14,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -39,6 +39,12 @@ VSPHERE_PASSWORD_ENV = "CLONT_VSPHERE_PASSWORD"
 VSPHERE_INSECURE_ENV = "CLONT_VSPHERE_INSECURE"    # self-signed lab cert, 1/true
 VSPHERE_CA_BUNDLE_ENV = "CLONT_VSPHERE_CA_BUNDLE"  # pem for a private ca
 ENV_SITE_ALIAS = "vcenter"
+
+# an aws first run with no yaml: the creds the shell already has, no role
+AWS_CURRENT_CREDS_ENV = "CLONT_AWS_CURRENT_CREDS"  # 0/false/no/off turns it off
+AWS_REGIONS_ENV = "CLONT_AWS_REGIONS"              # comma list, unset = every enabled region
+ENV_AWS_ALIAS = "aws"
+_OFF = ("0", "false", "no", "off")
 
 
 class _Model(BaseModel):
@@ -254,11 +260,17 @@ class AWSConfig(_Model):
     cross-account read-only role from there. No static keys live here.
     """
 
-    role_arn: str
+    role_arn: str | None = None      # unset = the current credentials as they are, no assume-role
     regions: list[str] = Field(default_factory=list)
     external_id: str | None = None
     cur: CURConfig | None = None     # override; unset = found via bcm-data-exports at startup
     members: MembersConfig | None = None  # payer only: discover and fan out to linked accounts
+    # set only by `aws_from_env`, never from yaml: a dead env account must not be fatal
+    _from_env: bool = PrivateAttr(default=False)
+
+    @property
+    def from_env(self) -> bool:
+        return self._from_env
 
 
 # FinOps
@@ -628,20 +640,54 @@ def vsphere_from_env() -> OnPremSite | None:
     return OnPremSite.with_default_card(inventory)
 
 
+def aws_from_env() -> AWSConfig | None:
+    """one account on whatever the default credential chain finds, no role. none without creds"""
+    if os.environ.get(AWS_CURRENT_CREDS_ENV, "").strip().lower() in _OFF:
+        return None
+    import botocore.session  # only here, config loads must not pay for botocore otherwise
+
+    try:
+        creds = botocore.session.get_session().get_credentials()
+    except Exception as exc:  # noqa: BLE001 - a broken profile is no aws, not a crash
+        log.warning("aws credentials lookup failed: %s", exc)
+        return None
+    if creds is None:
+        return None
+    regions = [r.strip() for r in os.environ.get(AWS_REGIONS_ENV, "").split(",") if r.strip()]
+    aws = AWSConfig(regions=regions)
+    aws._from_env = True
+    return aws
+
+
+def _first_run(config: Config) -> bool:
+    """the yaml names no cloud at all. a configured deployment never grows an account by itself"""
+    return not (config.aws or config.onprem or config.kubernetes)
+
+
 def load() -> Config:
-    """Load and validate the configuration from YAML, plus a vcenter from env if no onprem"""
+    """Load the yaml, plus a vcenter and the current aws creds from env when the yaml is empty"""
     config = Config()
-    if not os.environ.get(VSPHERE_HOST_ENV, "").strip():
-        return config
-    if config.onprem:
-        log.info("onprem is set in %s, %s and friends ignored", config_path(), VSPHERE_HOST_ENV)
-        return config
-    site = vsphere_from_env()
-    log.warning(
-        "onprem.%s from %s at %s: priced with the default rate card, not your real costs",
-        ENV_SITE_ALIAS,
-        VSPHERE_HOST_ENV,
-        site.inventory.endpoint,
-    )
-    # init wins over yaml, and yaml has no onprem to clash with
-    return Config(onprem={ENV_SITE_ALIAS: site})
+    extra: dict[str, object] = {}
+    if os.environ.get(VSPHERE_HOST_ENV, "").strip():
+        if config.onprem:
+            log.info("onprem is set in %s, %s and friends ignored", config_path(), VSPHERE_HOST_ENV)
+        else:
+            site = vsphere_from_env()
+            log.warning(
+                "onprem.%s from %s at %s: priced with the default rate card, not your real costs",
+                ENV_SITE_ALIAS,
+                VSPHERE_HOST_ENV,
+                site.inventory.endpoint,
+            )
+            extra["onprem"] = {ENV_SITE_ALIAS: site}
+    if _first_run(config):
+        aws = aws_from_env()
+        if aws is not None:
+            log.warning(
+                "aws.%s from the current aws credentials, no role assumed (%s=0 turns it off)",
+                ENV_AWS_ALIAS,
+                AWS_CURRENT_CREDS_ENV,
+            )
+            extra["aws"] = {ENV_AWS_ALIAS: aws}
+    # init wins over yaml, and the yaml has none of these to clash with
+    return Config(**extra) if extra else config

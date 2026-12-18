@@ -3,57 +3,61 @@
 [![ci](https://github.com/clont-app/clont/actions/workflows/ci.yml/badge.svg)](https://github.com/clont-app/clont/actions/workflows/ci.yml)
 [![pypi](https://img.shields.io/pypi/v/clont)](https://pypi.org/project/clont/)
 
-![clont scanning a sample aws account](docs/img/demo.gif)
+**what does your vmware and aws estate cost, and what can you switch off?**
 
-find idle and wasted aws, kubernetes and vmware resources. open source,
-**read-only**, runs on your own box — a long-running agent that watches your cloud
-for broken things and wasted money.
+![clont demo: a fake vcenter and a fake aws account, waste in dollars](docs/img/demo.gif)
 
-clont sits next to your aws accounts, your own vmware iron and your kubernetes
-clusters, looks around every few minutes, and pings you on slack / discord /
-telegram when something is wrong or costing you more than it should. every call
-it makes is a `describe` / `get` / `list` — it never changes anything.
+find idle and wasted vmware, aws and kubernetes resources. open source,
+**read-only**, runs on your own box.
 
-one scan of a sample account (`clont run --summary report.txt`):
+point clont at vcenter and it lists what you pay for and don't use: hosts powered
+on with no vms, hosts switched off but still licensed, idle and oversized vms,
+powered-off vms still holding disk, orphaned vmdks, unregistered vms and old
+snapshots — each with a monthly dollar figure from your own rate card. the zombie
+vmdk hunt you do in rvtools today, every few minutes, with a ping on slack /
+discord / telegram.
+
+aws and kubernetes get the same treatment: unattached volumes, idle nat gateways
+and load balancers, forgotten snapshots. every call clont makes is a `describe` /
+`get` / `list` — it never changes anything.
+
+try it with no vcenter and no cloud:
+
+```sh
+pip install 'clont[demo]' && clont demo
+```
+
+one scan of a sample vcenter (`clont demo`, the top of the report):
 
 ```
-====================================================================
- CLOUD WASTE REPORT
-====================================================================
-
   you're wasting
-    $494.34 / month
-    $5,932.08 / year
+    $7,675.27 / month
+    $92,103.18 / year
 
-  15 finding(s) across 2 account(s): prod, staging
-  scanned 2026-11-11 09:30 UTC  |  clont 0.6.2  |  6.412s
+  $3,546.67/mo   x1    zombie-host (waste)
+                   - esx-03 [prod]  esx-03 is powered on with no vm running on it — 32 cores / 512 GiB in prod
 
---------------------------------------------------------------------
- WHERE THE MONEY GOES
---------------------------------------------------------------------
+  $1,626.67/mo   x1    powered-off-host (waste)
+                   - esx-dev-02 [dev]  esx-dev-02 is switched off but still in the cluster — still in the capex and still licensed
 
-  $246.40/mo   x4    unattached-ebs (ebs)
-                 - vol-0e4f1a2b3c4d5e6f7 [eu-west-1]  $176.00/mo  Unattached gp3 (2000 GiB) — delete
-                 - vol-03a9b8c7d6e5f4a3b [eu-west-1]  $44.00/mo  Unattached gp3 (500 GiB) — delete
-                 - vol-0b1c2d3e4f5a6b7c8 [eu-west-1]  $17.60/mo  Unattached gp3 (200 GiB) — delete
-                 ... and 1 more
+    $720.42/mo   x1    idle-vm (waste)
+                   - reporting-01 [prod]  ran at 2.0% cpu and 9.0% ram (p95 over 168 samples)
 
-  $105.12/mo   x3    idle-nat (ec2)
-                 - nat-0a1b2c3d4e5f60718 [eu-west-1]  $35.04/mo  NAT gateway idle 14d (≈0 bytes processed) — delete if unused
-                 - nat-07c9e2f1a3b4d5e6f [eu-west-1]  $35.04/mo  NAT gateway idle 14d (≈0 bytes processed) — delete if unused
-                 - nat-0f3e8d2c1b0a99887 [us-east-1]  $35.04/mo  NAT gateway idle 14d (≈0 bytes processed) — delete if unused
+    $172.90/mo   x2    orphaned-vmdk (waste)
+                   - [san-01] old-app-03/old-app-03.vmdk [prod]  no vm lists it, ~400 GiB, last written 140 days ago
 
-  ... 4 more kinds, then top spend and health
+  ... 8 more kinds, aws ones included, then top spend and health
 ```
 
-the numbers are made up, the format is the real one.
+the numbers are demo data, the format is the real one.
 
 for the bigger picture (free local tier vs paid hosted one, how the pieces fit)
 see [docs/architecture.md](docs/architecture.md).
 
 ## how clont compares
 
-- **one tool for aws, kubernetes and vmware.** kubecost mostly watches kubernetes,
+- **vmware first, with aws and kubernetes beside it.** rvtools shows the inventory,
+  clont puts a price on the waste in it. kubecost mostly watches kubernetes,
   komiser mostly lists cloud resources.
 - **read-only, on your own box.** vantage and cloudzero are hosted, your billing
   data goes to them.
@@ -83,22 +87,19 @@ CLONT_VSPHERE_PASSWORD=... clont run --once --summary -
 
 self-signed cert: add `CLONT_VSPHERE_INSECURE=1`, or `CLONT_VSPHERE_CA_BUNDLE=ca.pem`.
 
+your own aws account, no role and no yaml — whatever creds your shell already has
+(profile, sso, env keys, instance role):
+
+```sh
+pip install clont
+clont run --once --summary -
+```
+
+checks your creds can't read are listed in the summary, not failed. one region:
+`CLONT_AWS_REGIONS=eu-west-1`. off: `CLONT_AWS_CURRENT_CREDS=0`. a role is still the way
+to run it for real, see below.
+
 ## install
-
-### before you install: aws first
-
-clont sees nothing until aws lets it in, so do these two in the aws console
-before `pip install` or `helm`:
-
-1. **a bucket and a cost export** (aws only) — billing → data exports → cur 2.0, csv + gzip,
-   "create a bucket" right there. only needed for spend; aws takes up to 24h to
-   write the first report, so do it first.
-2. **a read-only role** `clont-readonly` in each account, with
-   [the policy](docs/iam.md#the-permissions-policy) (put your bucket into
-   `ClontCUR`) and [a trust policy](docs/iam.md#trust-policy) for the identity
-   clont runs as.
-
-step by step: [docs/setup-cloud.md](docs/setup-cloud.md).
 
 ### before you install: own iron (vmware on-prem)
 
@@ -119,6 +120,23 @@ no bucket, no aws role. instead:
 
 install with `pip install 'clont[vsphere,k8s]'` — plain `clont` is aws-only.
 step by step: [docs/setup-onprem.md](docs/setup-onprem.md).
+
+### before you install: aws
+
+![clont scanning a sample aws account](docs/img/demo-aws.gif)
+
+clont sees nothing until aws lets it in, so do these two in the aws console
+before `pip install` or `helm`:
+
+1. **a bucket and a cost export** (aws only) — billing → data exports → cur 2.0, csv + gzip,
+   "create a bucket" right there. only needed for spend; aws takes up to 24h to
+   write the first report, so do it first.
+2. **a read-only role** `clont-readonly` in each account, with
+   [the policy](docs/iam.md#the-permissions-policy) (put your bucket into
+   `ClontCUR`) and [a trust policy](docs/iam.md#trust-policy) for the identity
+   clont runs as.
+
+step by step: [docs/setup-cloud.md](docs/setup-cloud.md).
 
 three ways to install, simplest first. all of them read one file, `clont.yaml` —
 the minimal one is in [docs/setup-cloud.md](docs/setup-cloud.md#4-write-clontyaml).
@@ -150,7 +168,7 @@ for any linux box. the image reads `/etc/clont/clont.yaml`:
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.6.2
+  ghcr.io/clont-app/clont:0.6.3
 docker logs -f clont
 ```
 
@@ -224,6 +242,9 @@ how each one works: [docs/findings.md](docs/findings.md).
   fired and how long it lasted. `channels.routing` sends an alert to the team
   that owns it (by owner tag, vm folder, account, cloud or kind) instead of
   everyone, see [docs/configuration.md](docs/configuration.md).
+- **heartbeat** — a "clont alive" line every 8h with cycles run and collectors
+  failing, plus an optional `heartbeat.ping_url` hit after every good cycle, so a
+  dead clont shows up as missing pings on a healthchecks.io style service.
 - **api uplink** (optional, paid) — add an `api:` block and each cycle ships its
   batch to your clont server and dispatches whatever events come back. two-way on
   purpose: your channel tokens never leave the agent. leave the block out and

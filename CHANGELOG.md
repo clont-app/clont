@@ -1,11 +1,20 @@
 # changelog
 
-## unreleased
+## 0.6.3
 
 ### features
 
+- aws first run with no yaml and no role: an empty `clont.yaml` scans the account your
+  current creds belong to, says so next to the account, and lists the checks those creds
+  were denied. `CLONT_AWS_REGIONS` narrows it, `CLONT_AWS_CURRENT_CREDS=0` turns it off.
+  `role_arn` is optional in the yaml too
 - proxmox ve as an on-prem backend: `inventory.kind: proxmox`, read over the rest api
   with a `PVEAuditor` token, priced and checked for waste like a vcenter site
+
+### other
+
+- pypi summary leads with vmware, same as the readme
+- ci runs the tests on python 3.12, 3.13 and 3.14
 
 ## 0.6.2
 

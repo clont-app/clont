@@ -101,6 +101,8 @@ class ScanSummary:
     approximate_pricing: bool = False
     # onprem sites priced off the built-in per-host card, not the operator's numbers
     default_card_sites: list[str] = field(default_factory=list)
+    # account -> actions its credentials were denied, so those checks never ran
+    permission_gaps: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def critical_events(self) -> int:
@@ -114,6 +116,7 @@ def summarize(
     duration_seconds: float = 0.0,
     generated_at: datetime | None = None,
     default_card_sites: list[str] | None = None,
+    permission_gaps: dict[str, list[str]] | None = None,
 ) -> ScanSummary:
     """Roll `batch` up into a `ScanSummary`."""
     severity: Counter[str] = Counter(e.severity.value for e in batch.events)
@@ -186,6 +189,7 @@ def summarize(
         ],
         errors=list(batch.errors),
         default_card_sites=list(default_card_sites or []),
+        permission_gaps={k: list(v) for k, v in (permission_gaps or {}).items() if v},
     )
 
 
@@ -240,6 +244,9 @@ def render_text(summary: ScanSummary) -> str:
             f"note: {', '.join(summary.default_card_sites)} priced with the default "
             "rate card, not your real costs",
         ]
+    for alias, actions in summary.permission_gaps.items():
+        lines += ["", f"note: {alias} lacks permission, these checks were skipped:"]
+        lines += [f"  {a}" for a in actions]
     lines += ["", f"made with clont - {REPO_URL}"]
     return "\n".join(lines) + "\n"
 
@@ -359,6 +366,9 @@ def render_report(summary: ScanSummary) -> str:
     if summary.default_card_sites:
         lines.append(f"  {', '.join(summary.default_card_sites)}: default rate-card prices, not your")
         lines.append("  real costs - write a rate_card in clont.yaml for real numbers.")
+    for alias, actions in summary.permission_gaps.items():
+        lines.append(f"  {alias}: no permission for {len(actions)} check(s), skipped:")
+        lines += [f"    {a}" for a in actions]
     lines += [
         "  reproduce: clont run --summary report.txt",
         f"  made with clont - {REPO_URL}",

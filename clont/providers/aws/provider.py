@@ -8,6 +8,8 @@ once would break after the temporary credentials expire (~1h). We hand boto3 a
 ``DeferredRefreshableCredentials`` backed by an ``AssumeRoleCredentialFetcher``,
 which re-assumes the role transparently whenever the cached credentials are near
 expiry.
+
+No `role_arn` means a first run: the default chain's own credentials, as they are.
 """
 
 from __future__ import annotations
@@ -49,6 +51,8 @@ def _build_session(config: AWSConfig) -> boto3.Session:
     env vars or instance profile locally); from there we assume the configured
     cross-account read-only role.
     """
+    if config.role_arn is None:
+        return boto3.Session()  # the chain refreshes its own creds (sso, instance profile)
     base = botocore.session.get_session()  # default chain = pod/host identity
 
     extra_args: dict[str, str] = {"RoleSessionName": "clont"}
@@ -80,6 +84,13 @@ class AWSProvider:
         self._config = config
         self._session: boto3.Session | None = None
         self._clients: dict[tuple[str, str | None], Any] = {}
+        # actions preflight saw denied, for the summary. only filled for current-creds accounts
+        self.denied: list[str] = []
+
+    @property
+    def current_creds(self) -> bool:
+        """no role assumed, whatever the shell had"""
+        return self._config.role_arn is None
 
     def authenticate(self) -> None:
         """Assume `config.role_arn` and cache a refreshable session.

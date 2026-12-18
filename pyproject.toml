@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "clont"
 dynamic = ["version"]
-description = "Read-only monitoring and FinOps agent for AWS, VMware and Kubernetes: finds broken things and wasted money, pings Slack, Discord or Telegram"
+description = "Find idle and wasted VMware, AWS and Kubernetes resources. Read-only, runs on your own box, pings Slack, Discord or Telegram"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
