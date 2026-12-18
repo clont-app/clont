@@ -87,6 +87,18 @@ CLONT_VSPHERE_PASSWORD=... clont run --once --summary -
 
 self-signed cert: add `CLONT_VSPHERE_INSECURE=1`, or `CLONT_VSPHERE_CA_BUNDLE=ca.pem`.
 
+your own aws account, no role and no yaml — whatever creds your shell already has
+(profile, sso, env keys, instance role):
+
+```sh
+pip install clont
+clont run --once --summary -
+```
+
+checks your creds can't read are listed in the summary, not failed. one region:
+`CLONT_AWS_REGIONS=eu-west-1`. off: `CLONT_AWS_CURRENT_CREDS=0`. a role is still the way
+to run it for real, see below.
+
 ## install
 
 ### before you install: own iron (vmware on-prem)

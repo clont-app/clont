@@ -176,6 +176,11 @@ class Agent:
             CapacityForecastDetector(disk_full_forecast_days),
         ]
 
+
+    @property
+    def providers(self) -> list[Provider]:
+        return list(self._providers)
+
     def _period(self) -> Period:
         today = date.today()
         return Period(start=today - timedelta(days=self._lookback), end=today)

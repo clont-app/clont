@@ -1,5 +1,14 @@
 # changelog
 
+## unreleased
+
+### features
+
+- aws first run with no yaml and no role: an empty `clont.yaml` scans the account your
+  current creds belong to, says so next to the account, and lists the checks those creds
+  were denied. `CLONT_AWS_REGIONS` narrows it, `CLONT_AWS_CURRENT_CREDS=0` turns it off.
+  `role_arn` is optional in the yaml too
+
 ## 0.6.2
 
 ### features

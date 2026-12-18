@@ -32,6 +32,7 @@ def _resolve_format(fmt: str | None, output: str) -> SummaryFormat:
 
 
 DEFAULT_CARD_NOTE = "default rate-card prices, not your real costs"
+CURRENT_CREDS_NOTE = "current aws credentials, no role"
 
 
 def _accounts(settings: cfg.Config) -> list[str]:
@@ -40,8 +41,12 @@ def _accounts(settings: cfg.Config) -> list[str]:
         f"{alias} ({DEFAULT_CARD_NOTE})" if site.default_card else alias
         for alias, site in settings.onprem.items()
     ]
+    aws = [
+        f"{alias} ({CURRENT_CREDS_NOTE})" if account.role_arn is None else alias
+        for alias, account in settings.aws.items()
+    ]
     # onprem sites count too, else an iron-only scan reports "no accounts"
-    return [*settings.aws, *onprem]
+    return [*aws, *onprem]
 
 
 def _write(output: str, text: str) -> None:
@@ -110,6 +115,9 @@ def run(
             duration_seconds=time.monotonic() - started,
             generated_at=generated_at,
             default_card_sites=defaulted,
+            permission_gaps={
+                p.alias: p.denied for p in getattr(agent, "providers", []) if getattr(p, "denied", None)
+            },
         )
         _write(summary, render(report, summary_format))
         if defaulted:

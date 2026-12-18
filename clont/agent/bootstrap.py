@@ -103,7 +103,24 @@ def _authenticate(alias: str, aws: AWSConfig) -> AWSProvider | None:
     except Exception as exc:  # noqa: BLE001 - isolate one bad account
         log.warning("skipping account %s: %s", alias, exc)
         return None
+    if provider.current_creds:
+        _check_permissions(provider)
     return provider
+
+
+def _check_permissions(provider: AWSProvider) -> None:
+    """a first-run identity is whatever the visitor has, so say up front what it can't read"""
+    try:
+        provider.denied = provider.preflight()
+    except Exception as exc:  # noqa: BLE001 - a probe failing must not cost the scan
+        log.warning("%s: permission check failed: %s", provider.alias, exc)
+        return
+    if provider.denied:
+        log.warning(
+            "%s: current credentials lack %s, those checks are skipped",
+            provider.alias,
+            ", ".join(provider.denied),
+        )
 
 
 def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
@@ -319,7 +336,8 @@ def build_agent(config: Config) -> Agent:
         if provider.account_id:
             ids.add(provider.account_id)
 
-    if config.aws and not providers:
+    # an account picked up from the env is a guess, so it failing is a warning, not a stop
+    if any(not aws.from_env for aws in config.aws.values()) and not providers:
         raise RuntimeError("no configured accounts could be authenticated")
 
     # after the aws check on purpose: a live vcenter must not make a floor of dead roles
