@@ -3,7 +3,7 @@
 [![ci](https://github.com/clont-app/clont/actions/workflows/ci.yml/badge.svg)](https://github.com/clont-app/clont/actions/workflows/ci.yml)
 [![pypi](https://img.shields.io/pypi/v/clont)](https://pypi.org/project/clont/)
 
-**what does your vmware and aws estate cost, and what can you switch off before renewal?**
+**what does your vmware and aws estate cost, and what can you switch off?**
 
 ![clont demo: a fake vcenter and a fake aws account, waste in dollars](docs/img/demo.gif)
 
