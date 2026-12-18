@@ -359,7 +359,48 @@ onprem:
   storages that can't hold guest disks (iso/backup only) aren't counted.
 - usage comes from each guest's rrd (week or month series), so idle/rightsize
   work. snapshots are found, but proxmox doesn't say their size.
-- not on proxmox yet: datastore gc (orphaned disks), template clone history, cns.
+- not on proxmox yet: template clone history, cns.
+
+**leftover volumes.** pve names every guest volume for its guest
+(`vm-101-disk-0`), so the waste pass checks each listed volume against what
+every guest points at — its disks, `unusedN`, cloud-init, saved vm state, every
+snapshot's config and its pending changes:
+
+- `unused-disk` — a guest's `unusedN`: detached, kept, still holding space.
+  read off the config, so PVEAuditor finds it too.
+- `orphan-volume` — named for a vmid no guest in the cluster has.
+- `stray-volume` — named for a guest that exists and points at it from nowhere:
+  a failed disk move, the copy a migration left on the old node, an import never
+  attached.
+
+the last two need the volume list, and **pve hides a guest volume from a caller
+without `VM.Config.Disk` on its guest** (or `Datastore.Allocate` on the storage),
+so under PVEAuditor the list holds isos and templates only. clont notices — a
+storage whose list misses a disk some guest names is not judged, and the log
+says so — and `unaccounted-storage` keeps the size. to get the list, add
+`VM.Config.Disk` **next to** PVEAuditor on the same path:
+
+```sh
+pveum role add ClontVolumes --privs VM.Config.Disk
+pveum acl modify / -user clont@pve -role PVEAuditor,ClontVolumes
+```
+
+that privilege can change a guest's disks. clont only ever sends gets, but the
+token can, so weigh it the way you'd weigh vsphere's `Datastore.Browse`. put the
+role on `/`, not on `/vms`: a role on a deeper path *replaces* the one from `/`,
+and a token with `VM.Config.Disk` alone on `/vms` sees every disk and no guest.
+clont judges volumes only with `VM.Audit` on `/vms` (every guest visible) and on
+each vmid it would call an orphan, so that mistake costs findings, not false ones. the list also bills a thin disk what it
+holds instead of its full size, on a storage that says so (ceph rbd does,
+lvm-thin doesn't).
+
+what is never a leftover: a volume younger than `onprem_gc_min_age_days`, any
+volume of a guest that is locked, named by a running task, on an offline node
+or whose config didn't read, a linked clone's base, a replication job's copy on
+its target node. ceph rbd and zfs keep no create time, so there the age is how
+long clont has seen nothing point at a volume: the daemon remembers, a one-shot
+run (or the first week after a restart) judges nothing on those storages. a volume on shared storage carries a doubt: a guest of another
+cluster may use it. no finding says delete; each says what to check first.
 
 **owners from tags and pools.** proxmox tags have no key, so clont splits each
 on a known key and a `-_.+:=` separator: `owner-alice` is owner=alice,

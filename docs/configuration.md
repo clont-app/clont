@@ -230,7 +230,8 @@ own iron:
   is `old-vm-snapshot`. vmware's own advice is 72h. `0` flags every snapshot.
 - `onprem_gc_min_age_days` (float, default `7`) — a datastore file modified more
   recently than this is live, never `orphaned-vmdk` or `unregistered-vm`. covers
-  vmotion, clones and backup hot-add in flight.
+  vmotion, clones and backup hot-add in flight. on proxmox the same for a volume's
+  create time: never `orphan-volume` or `stray-volume` before it.
 - `onprem_gc_keep` (list, default `[]`) — datastore paths gc never calls garbage,
   the on-prem `clont:keep`. `[san-01] golden/` pins one folder on one datastore,
   `golden/` the same folder on any of them, globs work in the path (`tmpl-*/`).

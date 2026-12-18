@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from clont.core.errors import ConfigError
@@ -80,6 +81,10 @@ class OnPremProvider:
         self._browsed: tuple[float, SiteInventory] | None = None
         # what a peer's gc needs: vms with their devices, no browse, no perf
         self._peer_pass: tuple[float, SiteInventory] | None = None
+        # proxmox volume key -> when a waste pass first saw nothing point at it. the age of
+        # a leftover on a storage that doesn't record one (rbd, zfs). lives as long as
+        # the provider does: collectors are built fresh every cycle
+        self.volume_seen: dict[str, datetime] = {}
         self._guests: list[tuple[str, Callable[[], GuestStorage]]] = []
         # the other sites clont reads, a vcenter sharing an array with this one
         self._peers: list[tuple[str, Callable[[], SiteInventory]]] = []

@@ -35,11 +35,13 @@ from clont.providers.onprem.inventory import (
     BYTES_PER_GIB,
     DEFAULT_TAG_KEYS,
     Datastore,
+    GuestVolumes,
     Host,
     Pool,
     SiteInventory,
     Snapshot,
     Vm,
+    Volume,
     owner_tags,
 )
 from clont.providers.onprem.metrics import CPU_PCT, RAM_PCT, Samples, usage_rows
@@ -146,8 +148,11 @@ class ProxmoxInventory:
     def browse_grants(self) -> dict[str, bool] | None:
         return None
 
-    def site(self, *, usage_window_days: int = 0, **_vsphere_only: object) -> SiteInventory:
-        """one pass: nodes, guest storages, vms and cts, measured usage if asked"""
+    def site(
+        self, *, usage_window_days: int = 0, browse: bool = False, **_vsphere_only: object
+    ) -> SiteInventory:
+        """one pass: nodes, guest storages, vms and cts, measured usage if asked. `browse`
+        is the waste pass: it also reads what every guest points at, for leftover volumes"""
         self._require()
         cluster = next((r for r in self._status if r.get("type") == "cluster"), None)
         nodes = sorted(_rows(self.get("/nodes")), key=lambda r: _text(r.get("node")))
@@ -155,10 +160,13 @@ class ProxmoxInventory:
             _text(r.get("node")) for r in nodes if _text(r.get("status")) == "online"
         }
         hosts = [h for h in (self._host(r, online) for r in nodes) if h is not None]
-        datastores, volumes = self._storages(sorted(online))
+        datastores, volumes, listing = self._storages(sorted(online))
         guests = _rows(self.get("/cluster/resources", type="vm"))
+        configs: dict[str, dict | None] = {}
         vms = [
-            self._vm(r, online, datastores, volumes) for r in guests if r.get("vmid") is not None
+            self._vm(r, online, datastores, volumes, configs)
+            for r in guests
+            if r.get("vmid") is not None
         ]
         vms.sort(key=lambda vm: vm.uid)
 
@@ -183,6 +191,9 @@ class ProxmoxInventory:
             pools=pools,
             orphan_vms=tuple(vm for vm in vms if vm.host not in names),
             datastores=stores,
+            volumes=(
+                self._guest_volumes(vms, configs, datastores, listing, online) if browse else None
+            ),
         )
         if usage_window_days > 0:
             samples, min_samples = self.samples(site.vms(), usage_window_days, online)
@@ -239,15 +250,24 @@ class ProxmoxInventory:
         step = steps[len(steps) // 2]
         return out, max(1, math.ceil(MIN_HISTORY_SECONDS / step))
 
-    def get(self, path: str, **params: object) -> Any:
+    def get(self, path: str, /, **params: object) -> Any:
+        # positional-only: some pve calls take a `path` field of their own
         return self._call("GET", path, params=params)
 
-    def _try(self, path: str, **params: object) -> Any:
+    def _try(self, path: str, /, **params: object) -> Any:
         # one node or guest failing is not the pass, a missing privilege still is
         try:
             return self.get(path, **params)
         except (ProxmoxError, urllib.error.URLError, TimeoutError, OSError) as exc:
             log.warning("%s: %s unreadable: %s", self.endpoint, path, exc)
+            return None
+
+    def _soft(self, path: str, /, **params: object) -> Any:
+        """the leftover reads: a role without one turns the verdict off, not the pass"""
+        try:
+            return self._try(path, **params)
+        except NoPermission as exc:
+            log.warning("%s: %s refused, leftover volumes not judged: %s", self.endpoint, path, exc)
             return None
 
     def _host(self, row: dict, online: set[str]) -> Host | None:
@@ -290,12 +310,23 @@ class ProxmoxInventory:
 
     def _storages(
         self, nodes: list[str]
-    ) -> tuple[dict[str, Datastore], dict[str, tuple[int, int | None]]]:
-        """datastore uid -> datastore, and volid -> (size, used) off the content lists"""
+    ) -> tuple[
+        dict[str, Datastore], dict[str, tuple[int, int | None]], tuple[list[Volume], set[str]]
+    ]:
+        """datastore uid -> datastore, volid -> (size, used) off the content lists, and the
+        guest volumes listed with the datastores whose list came back at all.
+
+        pve hides a guest volume from a caller without `VM.Config.Disk` on its guest or
+        `Datastore.Allocate` on the storage, so under PVEAuditor the list holds isos and
+        templates only. a hidden volume is still there: `volumes.judge` checks every
+        reference resolves before it calls anything on a datastore a leftover
+        """
         out: dict[str, Datastore] = {}
         mounts: dict[str, list[str]] = {}
         volumes: dict[str, tuple[int, int | None]] = {}
         held: dict[str, int] = {}
+        listed: list[Volume] = []
+        answered: set[str] = set()
         for node in nodes:
             for row in _rows(self._try(f"/nodes/{node}/storage")):
                 sid = _text(row.get("storage"))
@@ -313,7 +344,10 @@ class ProxmoxInventory:
                 used = _int(row.get("used"))
                 free = _int(row.get("avail")) or max(total - used, 0)
                 held[uid] = 0
-                for item in _rows(self._try(f"/nodes/{node}/storage/{sid}/content")):
+                found = self._try(f"/nodes/{node}/storage/{sid}/content")
+                if isinstance(found, list):
+                    answered.add(uid)
+                for item in _rows(found):
                     volid = _text(item.get("volid"))
                     if not volid or _text(item.get("content")) not in GUEST_CONTENT:
                         continue
@@ -322,6 +356,17 @@ class ProxmoxInventory:
                     used_bytes = _int(raw) if raw is not None else None
                     volumes[_vol_key(volid, node, shared)] = (size, used_bytes)
                     held[uid] += size
+                    when = _num(item.get("ctime"))
+                    listed.append(
+                        Volume(
+                            key=_volume_key(uid, volid),
+                            volid=volid,
+                            datastore=uid,
+                            vmid=_text(item.get("vmid")),
+                            size_gib=Decimal(size) / BYTES_PER_GIB,
+                            created=datetime.fromtimestamp(when, UTC) if when > 0 else None,
+                        )
+                    )
                 out[uid] = Datastore(
                     uid=uid,
                     name=sid if shared else f"{node}/{sid}",
@@ -332,7 +377,144 @@ class ProxmoxInventory:
                 )
         for uid, ds in out.items():
             out[uid] = replace(ds, mount_hosts=tuple(sorted(set(mounts.get(uid, ())))))
-        return out, volumes
+        return out, volumes, (listed, answered)
+
+    def _guest_volumes(
+        self,
+        vms: list[Vm],
+        configs: dict[str, dict | None],
+        datastores: dict[str, Datastore],
+        listing: tuple[list[Volume], set[str]],
+        online: set[str],
+    ) -> GuestVolumes:
+        """what every guest points at, from its config, snapshots and pending changes.
+
+        a guest whose pointers can't all be read is blind: its vmid's volumes get no
+        verdict. so is one that is locked (clone, migrate, backup, rollback) or that a
+        running task names, its volumes are moving. a task list or replication list that
+        doesn't come back judges nothing, an unseen restore or replica reads as a leftover
+        """
+        found, answered = listing
+        busy = self._busy(online)
+        replicas = self._replicas()
+        if busy is None or replicas is None:
+            log.warning(
+                "%s: task or replication list unreadable, leftover volumes not judged",
+                self.endpoint,
+            )
+            answered = set()
+        elif not self._sees_all_guests():
+            # a guest hidden from the token points at volumes nobody here knows of
+            log.warning(
+                "%s: %s has no VM.Audit on /vms, some guests may be hidden from it, "
+                "leftover volumes not judged",
+                self.endpoint,
+                self._user,
+            )
+            answered = set()
+        replicas = replicas or {}
+        refs: dict[str, frozenset[str]] = {}
+        unused: dict[str, tuple[tuple[str, str, str], ...]] = {}
+        expected: set[str] = set()
+        blind = set(busy or ())
+        for vm in vms:
+            kind, vmid = vm.uid.split("/", 1)
+            config = configs.get(vm.uid)
+            node = vm.host or ""
+            if config is None or node not in online or config.get("lock"):
+                blind.add(vmid)
+                continue
+            views = [config]
+            pending = self._soft(f"/nodes/{node}/{kind}/{vmid}/pending")
+            if pending is None:
+                blind.add(vmid)
+                continue
+            # the current value and the one a reboot applies, both are the guest's
+            for field_ in ("value", "pending"):
+                views.append({_text(r.get("key")): r.get(field_) for r in _rows(pending)})
+            for snap in vm.snapshots:
+                taken = self._soft(f"/nodes/{node}/{kind}/{vmid}/snapshot/{snap.name}/config")
+                if not isinstance(taken, dict):
+                    blind.add(vmid)
+                    break
+                views.append(taken)
+            if vmid in blind:
+                continue
+            nodes = (node, *replicas.get(vmid, ()))
+            keys: set[str] = set()
+            for view in views:
+                for volid in _volume_refs(kind, view):
+                    keys |= _ref_keys(volid, nodes, datastores)
+            refs[vm.uid] = frozenset(keys)
+            expected.update(
+                _resolve(volid, node, datastores) for _, volid, _ in _disks(kind, config)
+            )
+            detached = []
+            for key, value in sorted(config.items()):
+                if key.startswith("unused") and isinstance(value, str) and ":" in value:
+                    volid = value.split(",", 1)[0]
+                    detached.append((key, volid, _resolve(volid, node, datastores)))
+            if detached:
+                unused[vm.uid] = tuple(detached)
+        blind |= self._unseeable(found, {vm.uid.split("/", 1)[1] for vm in vms})
+        return GuestVolumes(
+            volumes=tuple(sorted(found, key=lambda v: v.key)),
+            refs=refs,
+            unused=unused,
+            blind=frozenset(blind),
+            listed=frozenset(answered),
+            expected=frozenset(expected),
+        )
+
+    def _sees_all_guests(self) -> bool:
+        """VM.Audit on /vms: every guest is in /cluster/resources. one seen only through a
+        pool leaves the rest hidden, and their disks would read as nobody's"""
+        privs = self._soft("/access/permissions", path="/vms")
+        held = privs.get("/vms") if isinstance(privs, dict) else None
+        return isinstance(held, dict) and bool(held.get("VM.Audit"))
+
+    def _unseeable(self, found: list[Volume], guests: set[str]) -> set[str]:
+        """vmids a volume names, with no guest in the list, that this token couldn't see if
+        there were one. pve lists a volume to `VM.Config.Disk` alone, and a role on /vms
+        replaces the auditor role from / rather than adding to it: that token sees every
+        disk and no guest, and every disk would read as an orphan"""
+        out = set()
+        for vmid in sorted({v.vmid for v in found if v.vmid and v.vmid not in guests}):
+            path = f"/vms/{vmid}"
+            privs = self._soft("/access/permissions", path=path)
+            held = privs.get(path) if isinstance(privs, dict) else None
+            if not (isinstance(held, dict) and held.get("VM.Audit")):
+                out.add(vmid)
+        if out:
+            log.warning(
+                "%s: no VM.Audit on %s, so no guest there could be seen: their volumes are "
+                "not called orphans",
+                self.endpoint,
+                ", ".join(f"/vms/{v}" for v in sorted(out)[:5]),
+            )
+        return out
+
+    def _busy(self, online: set[str]) -> set[str] | None:
+        """vmids a running task names, none when a node's task list didn't come back"""
+        out: set[str] = set()
+        for node in sorted(online):
+            found = self._soft(f"/nodes/{node}/tasks", source="active")
+            if not isinstance(found, list):
+                return None
+            out |= {_text(r.get("id")) for r in _rows(found) if _text(r.get("id")).isdigit()}
+        return out
+
+    def _replicas(self) -> dict[str, tuple[str, ...]] | None:
+        """vmid -> the nodes a storage replication job copies its local disks to"""
+        found = self._soft("/cluster/replication")
+        if not isinstance(found, list):
+            return None
+        out: dict[str, set[str]] = {}
+        for row in _rows(found):
+            guest, target = _text(row.get("guest")), _text(row.get("target"))
+            if guest and target:
+                out.setdefault(guest, set()).add(target)
+        return {vmid: tuple(sorted(nodes)) for vmid, nodes in out.items()}
 
     def _vm(
         self,
@@ -340,15 +522,20 @@ class ProxmoxInventory:
         online: set[str],
         datastores: dict[str, Datastore],
         volumes: dict[str, tuple[int, int | None]],
+        configs: dict[str, dict | None] | None = None,
     ) -> Vm:
         kind = _text(row.get("type")) or "qemu"
         vmid = _text(row.get("vmid"))
         node = _text(row.get("node"))
         uid = f"{kind}/{vmid}"
         config: dict = {}
+        found = None
         if node in online:
             found = self._try(f"/nodes/{node}/{kind}/{vmid}/config")
             config = found if isinstance(found, dict) else {}
+        if configs is not None:
+            # none = not read, which is not the same as a guest with no disks
+            configs[uid] = found if isinstance(found, dict) else None
         snapshots: tuple[Snapshot, ...] = ()
         if config.get("parent"):
             # `parent` in the config is the newest snapshot, none means there are none
@@ -527,6 +714,42 @@ def _ds_uid(storage: str, node: str, shared: bool) -> str:
 
 def _vol_key(volid: str, node: str, shared: bool) -> str:
     return volid if shared else f"{node}/{volid}"
+
+
+def _volume_key(ds_uid: str, volid: str) -> str:
+    # the last path part is the volume: `9000/base-9000-disk-0.qcow2/101/vm-101-disk-0.qcow2`
+    # (a linked clone on a dir storage) lists as `101/vm-101-disk-0.qcow2`, same last part
+    return f"{ds_uid}:{volid.split(':', 1)[-1].rsplit('/', 1)[-1]}"
+
+
+def _volume_refs(kind: str, config: dict) -> list[str]:
+    """every volid a config points at: disks, cdroms (cloud-init is one), unused, vm state"""
+    pattern = QEMU_DISK if kind == "qemu" else LXC_DISK
+    out = []
+    for key, value in config.items():
+        if not isinstance(value, str) or not (key == "vmstate" or pattern.match(key)):
+            continue
+        volume = value.split(",", 1)[0]
+        if ":" in volume and not volume.startswith("/"):
+            out.append(volume)
+    return out
+
+
+def _resolve(volid: str, node: str, datastores: dict[str, Datastore]) -> str:
+    """the one volume key a reference names on the guest's node"""
+    storage = volid.partition(":")[0]
+    shared = _ds_uid(storage, "", True)
+    return _volume_key(shared if shared in datastores else _ds_uid(storage, node, False), volid)
+
+
+def _ref_keys(volid: str, nodes: tuple[str, ...], datastores: dict[str, Datastore]) -> set[str]:
+    """the volume keys one reference holds live. a linked clone names its base too
+    (`base-9000-disk-0/vm-101-disk-0`), so every part counts. a local storage resolves
+    on the guest's node and on every node a replication job copies to"""
+    storage, _, name = volid.partition(":")
+    shared = _ds_uid(storage, "", True)
+    stores = [shared] if shared in datastores else [_ds_uid(storage, n, False) for n in nodes]
+    return {f"{ds}:{part}" for ds in stores for part in name.split("/") if part}
 
 
 def _version(value: object) -> str | None:

@@ -9,6 +9,11 @@
   record and finding. alerts route by owner tag, then pool, then cluster. showback by
   `required_tags` now covers proxmox spend, with the untagged share named — so with
   `required_tags` set, an untagged proxmox site can raise the showback warn
+- proxmox leftover volumes: `unused-disk` (a guest's `unusedN`), `orphan-volume`
+  (named for a vmid no guest has) and `stray-volume` (its guest points at it from
+  nowhere), priced and taken off `unaccounted-storage`. the volume list needs
+  `VM.Config.Disk` next to PVEAuditor, pve hides guest volumes otherwise; without it
+  only `unused-disk` shows, and clont says which storages it couldn't judge
 
 ## 0.6.3
 

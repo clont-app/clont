@@ -84,7 +84,7 @@ from clont.core.registry import register
 from clont.finops.base import FinOpsTuning
 from clont.finops.guests import GuestStorage
 from clont.finops.models import CostRecord, Recommendation
-from clont.finops.onprem import cns, gc
+from clont.finops.onprem import cns, gc, volumes
 from clont.finops.onprem.rates import allocate
 from clont.providers.onprem.inventory import (
     CloneHistory,
@@ -138,6 +138,8 @@ class Finding:
     # what makes it the same thing twice — a moref, never the shown name. vcenter happily
     # holds two `web-01` and two `LocalDS_0`, and `_once` would drop one of them
     uid: str = ""
+    # the guest it belongs to when `uid` is not one (a volume), for its owner and place
+    vm: str = ""
 
 
 @register("finops", Cloud.ONPREM, _SERVICE)
@@ -162,6 +164,9 @@ class OnPremWasteCollector:
         findings: list[Finding] = []
         priced: list[tuple[Pool, dict]] = []
         ds_rates: dict[str, tuple[str, Decimal]] = {}
+        verdict = volumes.judge(
+            site, self._tuning, now, getattr(self._provider, "volume_seen", None)
+        )
         for pool in site.pools:
             try:
                 result = allocate(pool.allocation_payload(self._card(pool), site.usage))
@@ -188,6 +193,14 @@ class OnPremWasteCollector:
                     pool.labels(),
                 )
             )
+            findings.extend(
+                unused_findings(
+                    verdict,
+                    pool,
+                    _handback_rate(result, "storage_gib_month", "storage"),
+                    self._tuning,
+                )
+            )
 
         rate = site_storage_rate(priced)
         if rate is None:
@@ -207,6 +220,7 @@ class OnPremWasteCollector:
                     ds_rates=ds_rates,
                     cns_clusters=self._cns_clusters(),
                     peers=self._peers(),
+                    leftovers=verdict,
                 )
             )
         places = _places(site)
@@ -214,8 +228,8 @@ class OnPremWasteCollector:
         return [
             self._rec(
                 finding,
-                places.get(finding.uid) or places.get(finding.region, ()),
-                tags.get(finding.uid, ()),
+                places.get(finding.vm or finding.uid) or places.get(finding.region, ()),
+                tags.get(finding.vm or finding.uid, ()),
             )
             for finding in _count_once(_once(findings))
         ]
@@ -315,11 +329,13 @@ def _count_once(findings: list[Finding]) -> list[Finding]:
     whole = {f.uid: f.kind for f in findings if f.kind in _WHOLE_DISK and f.uid}
     out: list[Finding] = []
     for f in findings:
-        if f.kind == OLD_SNAPSHOT and f.uid in whole and f.monthly > 0:
+        # an unused disk is in its guest's committed too, so the same rule holds
+        owner = f.vm if f.kind == volumes.UNUSED_DISK else f.uid
+        if f.kind in (OLD_SNAPSHOT, volumes.UNUSED_DISK) and owner in whole and f.monthly > 0:
             f = replace(
                 f,
                 monthly=Decimal(0),
-                summary=f"{f.summary}. its space is already priced in the {whole[f.uid]} "
+                summary=f"{f.summary}. its space is already priced in the {whole[owner]} "
                 "finding, so this one counts $0",
             )
         out.append(f)
@@ -468,12 +484,14 @@ def site_findings(
     ds_rates: dict[str, tuple[str, Decimal]] | None = None,
     cns_clusters: dict[str, str] | None = None,
     peers: Iterable[gc.Peer] = (),
+    leftovers: volumes.Verdict | None = None,
 ) -> list[Finding]:
     """The leftovers that belong to no pool, priced at the site's mean storage rate.
 
-    `ds_rates` is datastore moref -> (pool key, $/GiB-month) for the gc and cns rows; a
-    datastore no priced pool mounts falls back to the site rate. `cns_clusters` is
-    `inventory.cns_clusters`, `peers` the other sites clont reads.
+    `ds_rates` is datastore moref -> (pool key, $/GiB-month) for the gc, cns and
+    proxmox volume rows; a datastore no priced pool mounts falls back to the site rate.
+    `cns_clusters` is `inventory.cns_clusters`, `peers` the other sites clont reads,
+    `leftovers` proxmox's leftover volumes (`volumes.judge`).
     """
     floor = Decimal(str(tuning.onprem_min_savings_usd))
     now = now or datetime.now(UTC)
@@ -530,9 +548,17 @@ def site_findings(
         _cns_log(verdict)
         out.extend(cns_findings(verdict, ds_rates or {}, storage_rate, now))
 
-    gap = _unaccounted_gib(site, tuning, guests, swept, verdict)
+    if leftovers is not None:
+        out.extend(volume_findings(leftovers, ds_rates or {}, storage_rate, now, floor=floor))
+
+    gap = _unaccounted_gib(site, tuning, guests, swept, verdict, leftovers)
     if gap is not None and gap.unexplained * storage_rate >= floor:
-        if swept is None:
+        if site.volumes is not None:
+            what = (
+                "and no listed volume explains — isos, backups, templates, and whatever "
+                "sits on storages whose volume list clont could not judge"
+            )
+        elif swept is None:
             what = (
                 "— isos, orphaned vmdks or dead vm folders. clont reads vcenter under the "
                 "Read-Only role and cannot browse a datastore, so this is the size, "
@@ -639,6 +665,139 @@ def gc_findings(
                 monthly=size * rate,
                 approximate=True,
                 uid=f"{row.datastore.uid}:{row.path}",
+            )
+        )
+    return out
+
+
+def unused_findings(
+    verdict: volumes.Verdict | None, pool: Pool, storage_rate: Decimal, tuning: FinOpsTuning
+) -> list[Finding]:
+    """one finding per `unusedN` of a guest in this pool, priced at the pool's storage
+    rate. one the volume list hid is still a finding: detached is a fact, the size isn't"""
+    if verdict is None:
+        return []
+    floor = Decimal(str(tuning.onprem_min_savings_usd))
+    labels = pool.labels()
+    mine = {vm.uid for vm in pool.vms}
+    out = []
+    for row in verdict.unused:
+        if row.vm is None or row.vm.uid not in mine:
+            continue
+        where = f" on {row.datastore.name}" if row.datastore else ""
+        if row.size_gib is None:
+            monthly = Decimal(0)
+            held = (
+                "its size is hidden from this token (pve lists a guest volume only with "
+                "VM.Config.Disk on the guest), so it counts $0"
+            )
+        else:
+            monthly = row.size_gib * storage_rate
+            if monthly < floor:
+                continue
+            held = f"~{_gib_fine(row.size_gib)} GiB still held{where}"
+        out.append(
+            Finding(
+                kind=volumes.UNUSED_DISK,
+                resource_id=f"{labels.get(row.vm.uid, row.vm.name)}:{row.slot}",
+                region=pool.key,
+                summary=(
+                    f"{row.vm.name} keeps {row.volid} as {row.slot}: detached from the guest "
+                    f"and likely unused, {held}. check nobody means to reattach it; if its "
+                    "data isn't needed, it is reclaimed from the guest's hardware tab"
+                ),
+                monthly=monthly,
+                approximate=True,
+                uid=f"{row.vm.uid}:{row.slot}",
+                vm=row.vm.uid,
+            )
+        )
+    return out
+
+
+def volume_findings(
+    verdict: volumes.Verdict,
+    ds_rates: dict[str, tuple[str, Decimal]],
+    storage_rate: Decimal,
+    now: datetime,
+    floor: Decimal = Decimal(0),
+) -> list[Finding]:
+    """one finding per orphan or stray volume, the volid in the summary. like gc, nothing
+    is dropped under the floor: two or more small ones on one storage fold into one row"""
+    out: list[Finding] = []
+    small: dict[str, list[volumes.Leftover]] = {}
+    rows: list[volumes.Leftover] = []
+    for row in verdict.leftovers:
+        if row.datastore is None or row.size_gib is None:
+            continue
+        rate = ds_rates.get(row.datastore.uid, (_SITE, storage_rate))[1]
+        if row.size_gib * rate < floor:
+            small.setdefault(row.datastore.uid, []).append(row)
+        else:
+            rows.append(row)
+    for group in small.values():
+        if len(group) == 1:
+            rows.extend(group)
+            continue
+        ds = group[0].datastore
+        region, rate = ds_rates.get(ds.uid, (_SITE, storage_rate))
+        size = sum((g.size_gib for g in group), Decimal(0))
+        shown = ", ".join(g.volid for g in group[:5])
+        more = f" and {len(group) - 5} more" if len(group) > 5 else ""
+        doubts = tuple(dict.fromkeys(d for g in group for d in g.doubts))
+        out.append(
+            Finding(
+                kind=volumes.ORPHAN_VOLUME,
+                resource_id=f"{ds.name}:small-leftovers",
+                region=region,
+                summary=(
+                    f"{len(group)} small volumes on {ds.name} are likely leftovers: no guest "
+                    f"points at them, ~{_gib_fine(size)} GiB together: {shown}{more}. "
+                    f"{_doubt(doubts)}before reclaiming them, check no guest outside this "
+                    "cluster uses them"
+                ),
+                monthly=size * rate,
+                approximate=True,
+                uid=f"{ds.uid}:small-leftovers",
+            )
+        )
+    for row in rows:
+        ds = row.datastore
+        region, rate = ds_rates.get(ds.uid, (_SITE, storage_rate))
+        age = _age(now - row.created) if row.created else "an unknown time"
+        if row.seen:
+            held = (
+                f"~{_gib_fine(row.size_gib)} GiB, unreferenced since clont first saw it "
+                f"{age} ago ({ds.name} keeps no create time)"
+            )
+        else:
+            held = f"~{_gib_fine(row.size_gib)} GiB, created {age} ago"
+        if row.vm is None:
+            summary = (
+                f"{row.volid} on {ds.name} is likely a leftover: it is named for guest "
+                f"{row.vmid}, and no guest {row.vmid} exists in this cluster. {held}. "
+                f"{_doubt(row.doubts)}before reclaiming it, check no guest outside this "
+                f"cluster uses {ds.name}"
+            )
+        else:
+            vm = row.vm
+            summary = (
+                f"{row.volid} on {ds.name} is likely a leftover of {vm.name} "
+                f"({row.vmid}, on {vm.host}): no disk, unused entry, "
+                f"snapshot or pending change of it points at it — a failed disk move, "
+                f"migration or import leaves these. {held}. {_doubt(row.doubts)}check it "
+                "isn't a disk someone meant to attach before reclaiming it"
+            )
+        out.append(
+            Finding(
+                kind=row.kind,
+                resource_id=f"{ds.name}:{row.volid.split(':', 1)[-1]}",
+                region=region,
+                summary=summary,
+                monthly=row.size_gib * rate,
+                approximate=True,
+                uid=row.key,
+                vm=row.vm.uid if row.vm else "",
             )
         )
     return out
@@ -919,8 +1078,8 @@ class _Gap:
             return ""
         return (
             f". another {_gib(self.listed)} GiB is listed file by file in {self.rows} "
-            "orphaned-vmdk / unregistered-vm / cns-leftover finding(s) and is not "
-            "counted here"
+            "orphaned-vmdk / unregistered-vm / cns-leftover / orphan-volume / stray-volume "
+            "finding(s) and is not counted here"
         )
 
     @property
@@ -951,6 +1110,7 @@ def _unaccounted_gib(
     guests: Iterable[GuestStorage] = (),
     swept: gc.Sweep | None = None,
     verdict: cns.Verdict | None = None,
+    leftovers: volumes.Verdict | None = None,
 ) -> _Gap | None:
     """Used datastore space minus what every vm claims, once both thresholds are passed.
 
@@ -998,13 +1158,20 @@ def _unaccounted_gib(
     explained = min(sum((g.detached_gib for g in owned), Decimal(0)), max(raw, Decimal(0)))
     listed = Decimal(0)
     garbage = [] if swept is None else [g for g in swept.garbage if g.datastore.uid not in left_out]
-    leftovers = [] if verdict is None else [
+    cns_rows = [] if verdict is None else [
         row for row in verdict.leftovers
         if row.datastore.uid not in left_out and row.datastore.uid not in dead
     ]
-    if garbage or leftovers:
-        held = sum((g.size_gib for g in garbage), Decimal(0)) + sum(
-            (row.size_gib for row in leftovers), Decimal(0)
+    # a proxmox leftover volume is in no guest's committed, so it sits in this gap too
+    pve_rows = [] if leftovers is None else [
+        row for row in leftovers.leftovers
+        if row.datastore is not None and row.datastore.uid not in left_out | dead
+    ]
+    if garbage or cns_rows or pve_rows:
+        held = (
+            sum((g.size_gib for g in garbage), Decimal(0))
+            + sum((row.size_gib for row in cns_rows), Decimal(0))
+            + sum((row.size_gib or Decimal(0) for row in pve_rows), Decimal(0))
         )
         listed = min(held, max(raw - explained, Decimal(0)))
     gap = _Gap(
@@ -1013,7 +1180,7 @@ def _unaccounted_gib(
         volumes=sum(g.volumes for g in owned),
         sources=tuple(sorted(g.source for g in owned)),
         listed=listed,
-        rows=len(garbage) + len(leftovers),
+        rows=len(garbage) + len(cns_rows) + len(pve_rows),
         skipped=skipped,
     )
     if used <= 0 or gap.unexplained < Decimal(str(tuning.onprem_unaccounted_min_gib)):

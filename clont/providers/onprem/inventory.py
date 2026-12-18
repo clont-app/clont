@@ -322,6 +322,45 @@ class DatastoreFile:
         return self.path.rsplit("/", 1)[0] if "/" in self.path else self.path
 
 
+@dataclass(frozen=True, slots=True)
+class Volume:
+    """one guest volume a proxmox storage listed. the raw material of leftover volumes"""
+
+    # `<datastore uid>:<volume name>`, what a guest config's reference resolves to
+    key: str
+    volid: str      # `local-lvm:vm-101-disk-0`, as pve names it
+    datastore: str  # uid
+    # the guest its name says it belongs to, "" when the name says none
+    vmid: str
+    size_gib: Decimal
+    # none when the storage didn't say. an unknown age is never old enough to be a leftover
+    created: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GuestVolumes:
+    """proxmox: every guest volume the storages listed, and what every guest points at.
+
+    a guest points at a volume from its config (disks, `unusedN`, cloud-init, vm state),
+    from every snapshot's config, and from its pending changes, so a disk that a reboot
+    removes or adds is still one of its own. what nothing points at is a leftover, judged
+    in `finops/onprem/volumes.py`
+    """
+
+    volumes: tuple[Volume, ...] = ()
+    # vm uid -> every volume key it points at, `unused` ones included
+    refs: dict[str, frozenset[str]] = field(default_factory=dict)
+    # one key per disk a config names (cdroms and a clone's base aside): each has to be in
+    # its datastore's list, or that list is hiding guest volumes and nothing on it is judged
+    expected: frozenset[str] = frozenset()
+    # vm uid -> (`unused0`, volid, key) per detached disk: still the guest's, not in use
+    unused: dict[str, tuple[tuple[str, str, str], ...]] = field(default_factory=dict)
+    # vmids nothing is judged for: config unreadable, node offline, locked, a task running
+    blind: frozenset[str] = frozenset()
+    # datastore uids whose content list came back. a failed list is not an empty one
+    listed: frozenset[str] = frozenset()
+
+
 # a template was used: cloned or deployed from, failed attempts included. -> the field
 # naming the source, on the "being cloned" one that is `vm` itself
 CLONE_SOURCES = {
@@ -548,6 +587,9 @@ class SiteInventory:
     # vm morefs a host or a datastore names that the vm read never returned, i.e. vms in
     # folders this login can't see. their files are nobody's as far as gc can tell
     hidden_vms: tuple[str, ...] = ()
+    # proxmox's volume lists and guest references, read on the waste pass only. none on
+    # vsphere, and on a pass that didn't ask
+    volumes: GuestVolumes | None = None
 
     def pool(self, key: str) -> Pool | None:
         return next((pool for pool in self.pools if pool.key == key or pool.name == key), None)
