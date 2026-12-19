@@ -1,6 +1,6 @@
 # changelog
 
-## unreleased
+## 0.7.0
 
 ### features
 
@@ -14,7 +14,9 @@
   nowhere), priced and taken off `unaccounted-storage`. read-only: lvm, lvm-thin and
   zfs are listed off the node report with PVEAuditor, ceph rbd isn't judged (pve lists
   its guest volumes only to a token that may change them) and clont says so. an
-  `unusedN` a snapshot still holds names that snapshot
+  `unusedN` a snapshot still holds names that snapshot. a thin volume that isn't active
+  prints no fill level, so it says "up to" its size and counts $0; two storage ids on one
+  thin pool, vg or zfs pool aren't judged, each would list the other's disks
 - proxmox clean-up cautions: a storage two clusters reach is matched across `onprem:`
   sites by what it points at (nfs export, iscsi target, the lun's wwid), so the other
   cluster's disks count as live; a peer that isn't read lowers confidence on shared
@@ -34,7 +36,8 @@
 - proxmox day-one statement: the spend window's past days are priced off each node's
   and guest's month rrd (`source: rrd`), so month to date, the forecast, spikes and
   budgets have a month of days on the first run, not one. stopped, made-since and
-  resized guests show on the days they were; `inventory.backfill: false` turns it off
+  resized guests show on the days they were (a reused vmid's old rrd days aren't the new
+  guest's); `inventory.backfill: false` turns it off
 - proxmox snapshots: count and age as before, plus which ones kept the guest's ram and
   how big that volume is. a disk's snapshot space is read on a sparse zfs pool or a
   subvol (used minus refer); lvm-thin, rbd and qcow2 are named instead of priced. the
@@ -69,11 +72,22 @@
   size, newest); with `backup.rate_card` the box is split over them, a datastore's used
   part by logical size and its free part a `headroom` line, so a day's backup lines add
   up to the card. `orphan-backup`: a group whose guest is in no site clont reads, or
-  whose vmid went to a newer guest, once a week old (`onprem_backup_orphan_days`).
+  whose vmid went to a newer guest, once a week old (`onprem_backup_orphan_days`), and
+  only with `VM.Audit` on `/vms` and that vmid, so a hidden guest isn't read as gone.
   `backup.namespaces` for a pbs several clusters share
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes, mixed
   subscriptions and a pbs with a gone guest's backups show up in the report
+
+### other
+
+- every proxmox, pbs and pdm call is a read (a pve password login is the one post, it
+  mints a read session), and the docs ask only for the read-only roles (`PVEAuditor`,
+  `DatastoreAudit`, `ResourceAuditor`). the node report clont reads is cut to its `lvs`
+  and `zfs list` parts as it arrives: the rest prints the subscription key, and clont
+  keeps no copy of it
+- a proxmox finding says what to check and where in the ui, never a command that
+  deletes
 
 ## 0.6.3
 
