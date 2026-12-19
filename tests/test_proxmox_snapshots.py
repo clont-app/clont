@@ -286,7 +286,7 @@ def test_every_snapshot_old_prices_the_ram_states_and_the_disks():
     assert "2 of 2 snapshot(s) older than 7 days" in f.summary
     assert "'weekly' 40 days (ram state ~1.5 GiB)" in f.summary
     assert "holding ~2.5 GiB" in f.summary
-    assert "`qm delsnapshot 300 <name>` for each" in f.summary
+    assert "delsnapshot" not in f.summary and "snapshots tab" in f.summary
     assert "vsphere" not in f.summary and "delta" not in f.summary
 
 
@@ -297,7 +297,7 @@ def test_a_newer_snapshot_keeps_the_disk_blocks_out_of_the_price():
     assert f.monthly == Decimal("1.5")
     assert "1 of 2 snapshot(s)" in f.summary
     assert "~1.0 GiB on zfs, are shared with 1 newer snapshot(s)" in f.summary
-    assert "`qm delsnapshot 300 weekly`" in f.summary
+    assert "delsnapshot" not in f.summary and "snapshots tab" in f.summary
 
 
 def test_an_unsized_storage_is_named_and_priced_at_nothing():
@@ -312,7 +312,7 @@ def test_an_unsized_storage_is_named_and_priced_at_nothing():
 def test_a_container_is_pointed_at_pct():
     vm = pve_vm(snap("pre", 30), uid="lxc/210", unsized=("local-lvm",))
     [f] = findings(vm)
-    assert "`pct delsnapshot 210 pre`" in f.summary
+    assert "delsnapshot" not in f.summary and "snapshots tab" in f.summary
     assert "ram state" not in f.summary
 
 
@@ -357,7 +357,7 @@ def test_the_collector_speaks_proxmox_and_prices_on_the_pool_rate(provider):
                and r.resource.resource_id == "web-01")
     assert app.estimated_savings.amount > 0 and app.approximate
     assert "(ram state ~1.5 GiB)" in app.summary and "holding ~2.5 GiB" in app.summary
-    assert "`qm delsnapshot 300 nightly`" in app.summary
+    assert "delsnapshot" not in app.summary and "snapshots tab" in app.summary
     # web-01's both snapshots sit on thin lvm: named, no money
     assert web.estimated_savings.amount == 0
     assert "on local-lvm isn't priced" in web.summary

@@ -508,21 +508,24 @@ snapshot's config and its pending changes:
 all of it works with PVEAuditor, and clont asks for nothing more. pve's content
 list hides guest volumes from a read-only token, so clont reads the node report
 instead (`/nodes/<node>/report`, Sys.Audit): its `lvs` and `zfs list` name every
-volume on **lvm, lvm-thin and zfs** storage, with what it holds (a thin volume
-that isn't active says its full size). **ceph rbd and other storages aren't
+volume on **lvm, lvm-thin and zfs** storage, with what it holds. a thin volume
+that isn't active prints no fill level, only its full size: that leftover says
+"up to" that size and counts $0. two storage ids on one thin pool, volume group or
+zfs pool list each other's volumes, and a guest names only one of them, so neither
+is judged. **ceph rbd and other storages aren't
 judged**: only a token that may change disks gets their guest volumes, and clont
 stays read-only, so it says which storages it skipped and `unaccounted-storage`
 keeps their size. a token that already holds more (an admin token) gets the
 whole content list and those storages too; clont still only reads.
 
-clont judges volumes only with `VM.Audit` on `/vms` (every guest visible) and on
-each vmid it would call an orphan, which PVEAuditor on `/` gives. a storage whose
+clont judges volumes and backups only with `VM.Audit` on `/vms` (every guest
+visible) and on each vmid it would call an orphan, which PVEAuditor on `/` gives. a storage whose
 list misses a disk some guest names is not judged either: the list is short, so
 it may be short a leftover too.
 
 what is never a leftover: a volume younger than `onprem_gc_min_age_days`, any
 volume of a guest that is locked, named by a running task, on an offline node
-or whose config didn't read, a linked clone's base, a replication job's copy on
+or whose config or snapshot list didn't read, a linked clone's base, a replication job's copy on
 its target node. the report keeps no create time (nor do ceph rbd and zfs), so
 the age is how long clont has seen nothing point at a volume: the daemon
 remembers, a one-shot run (or the first week after a restart) judges nothing.
@@ -554,6 +557,8 @@ a vmid can be reused: delete guest 195, keep its disk on a storage the delete
 didn't reach, and a new guest 195 seems to own it. qemu writes a guest's create
 time into its config (`meta: ctime`), so a volume clont saw before its guest was
 made says the vmid was likely reused (lxc keeps no create time, so no doubt there).
+pve keeps a destroyed guest's rrd too, so the days before a qemu guest was made
+are not billed to it, whatever its vmid's rrd holds.
 
 **owners from tags and pools.** proxmox tags have no key, so clont splits each
 on a known key and a `-_.+:=` separator: `owner-alice` is owner=alice,

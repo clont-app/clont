@@ -97,6 +97,17 @@ def test_a_guest_made_later_is_not_in_the_days_before():
     assert one(built, D2)["qemu/100"].powered_on
 
 
+def test_a_reused_vmid_is_not_the_old_guest_on_the_days_before_it_was_made():
+    # pve keeps a destroyed guest's rrd: 64 gib guest 100 ran on D1, a new 100 made on D3
+    old = guest_rows(D1, 48, ram_gib=64) + guest_rows(D2, 48, ram_gib=64)
+    made = datetime(D3.year, D3.month, D3.day, 9, tzinfo=UTC)
+    built = rebuild(site(vm("qemu/100", created=made)),
+                    {"pve-1": Slots.of(node_rows(D1, D2, D3))},
+                    {"qemu/100": Slots.of(old + guest_rows(D3, 30))}, [D1, D2, D3])
+    assert "qemu/100" not in one(built, D1) and "qemu/100" not in one(built, D2)
+    assert one(built, D3)["qemu/100"].ram_gib == 4
+
+
 def test_the_state_is_what_most_of_the_day_was():
     nodes = {"pve-1": Slots.of(node_rows(D1, D2, D3))}
     rows = guest_rows(D1, 48) + guest_rows(D2, 20) + guest_rows(D3, 24)

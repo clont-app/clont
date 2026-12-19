@@ -407,6 +407,7 @@ def api(now: float | None = None) -> dict[str, Any]:
              "/storage/pbs"]
     paths += [f"/vms/{g.vmid}" for g in GUESTS]
     paths += [f"/vms/{name.split('-')[1]}" for name in LEFTOVERS]
+    paths.append(f"/vms/{GONE_BACKUP[0]}")
     data["/access/permissions"] = {p: dict(audit) for p in paths}
     return data
 

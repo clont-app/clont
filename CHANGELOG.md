@@ -38,7 +38,7 @@
 - proxmox snapshots: count and age as before, plus which ones kept the guest's ram and
   how big that volume is. a disk's snapshot space is read on a sparse zfs pool or a
   subvol (used minus refer); lvm-thin, rbd and qcow2 are named instead of priced. the
-  finding speaks pve (snapshots tab, `qm` / `pct delsnapshot`), keeps its price next
+  finding speaks pve (the guest's snapshots tab), keeps its price next
   to a stopped-vm line, and those GiB come off `unaccounted-storage`
 - proxmox storage awareness: a thin lvm or zfs disk bills what it holds (off the node
   report, reused for up to 6 hours by a pass that only bills), not its size. a

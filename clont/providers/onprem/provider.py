@@ -227,6 +227,20 @@ class OnPremProvider:
         self._backups = (self._clock(), found)
         return found
 
+    def hidden_guests(self, vmids: set[str]) -> set[str] | None:
+        """the vmids the site's token couldn't see a guest of, were there one. none when
+        that couldn't be asked, which judges nothing"""
+        if self._config.kind != "proxmox":
+            return None
+        try:
+            with self._session() as session:
+                if not isinstance(session, ProxmoxInventory):
+                    return None
+                return session.hidden_guests(vmids)
+        except Exception as exc:  # noqa: BLE001 - not knowing is an answer: nothing is judged
+            log.warning("%s: guest visibility not read: %s", self.alias, exc)
+            return None
+
     def _pbs_reader(self, config: BackupConfig) -> PbsReader:
         return PbsReader(
             config.endpoint,

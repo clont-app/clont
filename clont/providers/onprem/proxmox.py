@@ -66,6 +66,7 @@ _UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 _GUEST_NAME = re.compile(r"^(vm|base|subvol|basevol)-(\d+)-\S+$")
 # storages whose every guest volume the node report lists, Sys.Audit is enough
 REPORT_TYPES = frozenset({"lvmthin", "lvm", "zfspool"})
+REPORT_SECTIONS = ("lvs", "zfs list")
 _PCT = re.compile(r"^\d+(?:\.\d+)?$")
 # pve's own key pattern: pve<sockets><level>-, an arm64 key has `arm-` after it
 _SUB_KEY = re.compile(r"^pve([1248])([cbsp])-")
@@ -468,9 +469,17 @@ class ProxmoxInventory:
         whole: set[str] = set()
         why: dict[str, str] = {}
         everything: dict | None = None
+        twins = _same_backing(datastores, config)
         for uid, ds in sorted(datastores.items()):
             sid = uid.rsplit("/", 1)[-1]
             kind = ds.kind or ""
+            if uid in twins:
+                # each id lists the other's disks, and a guest names only one of them
+                why[uid] = (
+                    f"{', '.join(twins[uid])} is on the same {_backing_name(kind)}, so a "
+                    "volume of one would read as nobody's on the other"
+                )
+                continue
             if kind in REPORT_TYPES and config is not None and sid in config:
                 node = ds.mount_hosts[0] if ds.mount_hosts else ""
                 text = self._report(node, fresh=True) if node else None
@@ -521,7 +530,7 @@ class ProxmoxInventory:
             text: str | None = kept[1]
         else:
             found = self._soft(f"/nodes/{node}/report")
-            text = found if isinstance(found, str) else None
+            text = _report_kept(found) if isinstance(found, str) else None
             if text is not None:
                 self._reports[node] = (time.monotonic(), text)
             elif kept is not None and not fresh:
@@ -706,6 +715,11 @@ class ProxmoxInventory:
             if config is None or node not in online or config.get("lock"):
                 blind.add(vmid)
                 continue
+            parent = _text(config.get("parent"))
+            if parent and parent not in {s.name for s in vm.snapshots}:
+                # the snapshot list didn't come back, its volumes are the guest's too
+                blind.add(vmid)
+                continue
             views: list[tuple[str, dict]] = [("", config)]
             pending = self._soft(f"/nodes/{node}/{kind}/{vmid}/pending")
             if pending is None:
@@ -763,13 +777,23 @@ class ProxmoxInventory:
         held = privs.get("/vms") if isinstance(privs, dict) else None
         return isinstance(held, dict) and bool(held.get("VM.Audit"))
 
+    def hidden_guests(self, vmids: set[str]) -> set[str]:
+        """the vmids this token couldn't see a guest of, were there one. all of them
+        without VM.Audit on /vms, or when that can't be read"""
+        if not self._sees_all_guests():
+            return set(vmids)
+        return self._unseen(vmids)
+
     def _unseeable(self, found: list[Volume], guests: set[str]) -> set[str]:
         """vmids a volume names, with no guest in the list, that this token couldn't see if
         there were one. pve lists a volume to `VM.Config.Disk` alone, and a role on /vms
         replaces the auditor role from / rather than adding to it: that token sees every
         disk and no guest, and every disk would read as an orphan"""
+        return self._unseen({v.vmid for v in found if v.vmid and v.vmid not in guests})
+
+    def _unseen(self, vmids: set[str]) -> set[str]:
         out = set()
-        for vmid in sorted({v.vmid for v in found if v.vmid and v.vmid not in guests}):
+        for vmid in sorted(vmids):
             path = f"/vms/{vmid}"
             privs = self._soft("/access/permissions", path=path)
             held = privs.get(path) if isinstance(privs, dict) else None
@@ -777,8 +801,8 @@ class ProxmoxInventory:
                 out.add(vmid)
         if out:
             log.warning(
-                "%s: no VM.Audit on %s, so no guest there could be seen: their volumes are "
-                "not called orphans",
+                "%s: no VM.Audit on %s, so no guest there could be seen: nothing of theirs "
+                "is called an orphan",
                 self.endpoint,
                 ", ".join(f"/vms/{v}" for v in sorted(out)[:5]),
             )
@@ -1144,6 +1168,57 @@ def _bytes(value: object) -> int:
     if not match:
         return 0
     return int(Decimal(match.group(1)) * _UNITS[match.group(2).upper()])
+
+
+def _backing(storage: dict) -> tuple[str, ...] | None:
+    """what a report-listed storage's volumes live on, none for any other kind"""
+    kind = _text(storage.get("type"))
+    if kind in ("lvmthin", "lvm"):
+        # thin volumes and plain ones of one vg are listed apart, so they don't clash
+        return (kind, _text(storage.get("vgname")), _text(storage.get("thinpool")))
+    if kind == "zfspool":
+        return (kind, _text(storage.get("pool")))
+    return None
+
+
+def _backing_name(kind: str) -> str:
+    return {"lvmthin": "thin pool", "lvm": "volume group", "zfspool": "zfs pool"}.get(
+        kind, "backing"
+    )
+
+
+def _same_backing(
+    datastores: dict[str, Datastore], config: dict[str, dict] | None
+) -> dict[str, tuple[str, ...]]:
+    """datastore uid -> the other storage ids on its node with the same backing"""
+    by: dict[tuple, list[str]] = {}
+    for uid, ds in datastores.items():
+        sid = uid.rsplit("/", 1)[-1]
+        found = _backing(config[sid]) if config and sid in config else None
+        if found is None or not ds.mount_hosts:
+            continue
+        for node in ds.mount_hosts:
+            by.setdefault((node, *found), []).append(uid)
+    out: dict[str, set[str]] = {}
+    for uids in by.values():
+        if len(uids) < 2:
+            continue
+        for uid in uids:
+            out.setdefault(uid, set()).update(
+                u.rsplit("/", 1)[-1] for u in uids if u != uid
+            )
+    return {uid: tuple(sorted(sids)) for uid, sids in out.items()}
+
+
+def _report_kept(report: str) -> str:
+    """the parts of a node report clont reads, nothing else is kept: the report also
+    prints `pvesubscription get`, the subscription key with it"""
+    out: list[str] = []
+    for command in REPORT_SECTIONS:
+        lines = _report_section(report, command)
+        if lines is not None:
+            out += [f"# {command}", *lines]
+    return "\n".join(out)
 
 
 def _report_section(report: str, command: str) -> list[str] | None:

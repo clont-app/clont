@@ -78,6 +78,8 @@ class Leftover:
     slot: str = ""  # `unused0`
     doubts: tuple[str, ...] = ()
     snapshots: tuple[str, ...] = ()  # snapshots that still name it, pve frees it after them
+    # false when `size_gib` is only what it may hold, see `Volume.exact`
+    exact: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +173,7 @@ def judge(
                 seen=by_memory,
                 vm=vm,
                 doubts=tuple(doubts),
+                exact=volume.exact,
             )
         )
     # what a judged storage no longer shows unreferenced starts over next time
@@ -197,6 +200,7 @@ def judge(
                     vm=vm,
                     slot=slot,
                     snapshots=index.held.get(key, ()),
+                    exact=listed.exact if listed else True,
                 )
             )
     return Verdict(

@@ -141,6 +141,9 @@ def _vm(vm: Vm, slots: Slots | None, day: date, length: int = 0) -> Vm | None:
     if slots.first is None or day < slots.first:
         # made after that day
         return None
+    if vm.created is not None and day < vm.created.astimezone(UTC).date():
+        # pve keeps a destroyed guest's rrd, a new guest on its vmid starts with its rows
+        return None
     rows = slots.days.get(day)
     if not rows:
         # it was there before and the rrd has nothing that day: its node was down

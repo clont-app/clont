@@ -563,8 +563,16 @@ def test_the_waste_pass_prices_each_leftover(provider):
         "pve-2/local-lvm:vm-101-disk-2", "pve-2/local-lvm:vm-100-disk-0",
     }
     assert unused.resource.resource_id == "dns-01:unused0"
+    # an inactive thin volume prints no data%: its size is only what it may hold
+    inactive = {"pve-1/local-lvm:vm-150-disk-0", "pve-2/local-lvm:vm-100-disk-0",
+                "dns-01:unused0"}
     for r in (*orphans, *strays, unused):
-        assert r.estimated_savings.amount > 0, r
+        if r.resource.resource_id in inactive:
+            assert r.estimated_savings.amount == 0, r
+            assert "up to ~" in r.summary and "isn't active" in r.summary
+        else:
+            assert r.estimated_savings.amount > 0, r
+            assert "up to" not in r.summary
         assert r.approximate
         assert "delete" not in r.summary.lower()
         for grant in ("VM.Config.Disk", "Datastore.Allocate"):
@@ -616,13 +624,67 @@ def test_small_leftovers_on_one_storage_fold_into_one_row(provider, fake):
         r.resource.resource_id for r in rows
         if r.kind in (volumes.ORPHAN_VOLUME, volumes.STRAY_VOLUME)
     }
-    # two or more small ones on a storage fold, a storage with one keeps it as it is
+    # two or more small orphans on a storage fold, a storage with one keeps it as it is,
+    # and a stray keeps its own row: it has a guest to go to
     assert ids == {
-        "pve-1/local-lvm:small-leftovers", "pve-2/local-lvm:small-leftovers",
-        "pve-2/tank:subvol-170-disk-0",
+        "pve-1/local-lvm:small-leftovers", "pve-2/local-lvm:vm-101-disk-2",
+        "pve-2/local-lvm:vm-100-disk-0", "pve-2/tank:subvol-170-disk-0",
     }
     folded = next(r for r in rows if r.resource.resource_id == "pve-1/local-lvm:small-leftovers")
     assert "vm-150-disk-0" in folded.summary and "vm-152-disk-0" in folded.summary
+    # neither is active, so neither has a price
+    assert "up to ~21 GiB together" in folded.summary
+    assert folded.estimated_savings.amount == 0
+
+
+def test_a_folded_row_prices_what_its_active_volumes_hold(provider, fake):
+    add_lv(fake, "pve-1", lv("vm-152-disk-0", 4, attr="Vwi-a-tz--", data="50.00"))
+    alone = next(r for r in aged_recs(provider)
+                 if r.resource.resource_id == "pve-1/local-lvm:vm-152-disk-0")
+    assert alone.estimated_savings.amount > 0 and "~2.0 GiB" in alone.summary
+    provider._browsed = None
+    folded = next(r for r in recs(provider, onprem_min_savings_usd=10_000)
+                  if r.resource.resource_id == "pve-1/local-lvm:small-leftovers")
+    # 20 of the inactive orphan 150 at most, 2 held by 152
+    assert "up to ~22 GiB together" in folded.summary
+    assert folded.estimated_savings.amount == alone.estimated_savings.amount
+
+
+def test_a_snapshot_list_that_doesnt_come_back_leaves_its_guest_blind(fake):
+    # web-01's config names a parent: what its snapshots point at is unknown, and
+    # vm-100-disk-1 and its saved ram state would read as strays
+    del fake.data["/nodes/pve-1/qemu/100/snapshot"]
+    found, _ = verdict(fake)
+    volids = {row.volid for row in found.leftovers}
+    assert not volids & {"local-lvm:vm-100-disk-1", "local-lvm:vm-100-state-before-upgrade"}
+    assert "local-lvm:vm-150-disk-0" in volids
+
+
+def test_two_storages_on_one_thin_pool_are_not_judged(fake):
+    # `fast` and `local-lvm` both list every lv of pve/data, a guest names one of them
+    fake.data["/storage"].append(
+        {"storage": "fast", "type": "lvmthin", "vgname": "pve", "thinpool": "data"})
+    fake.data["/nodes/pve-1/storage"].append(storage("fast", "lvmthin", "images", 100, 4))
+    fake.data["/nodes/pve-1/storage/fast/content"] = []
+    found, _ = verdict(fake)
+    assert not [row for row in found.leftovers if row.key.startswith("storage/pve-1/")]
+    assert "the same thin pool" in found.skipped["pve-1/fast"]
+    assert "fast" in found.skipped["pve-1/local-lvm"]
+    # pve-2 has no twin, its stray is still said
+    assert "local-lvm:vm-101-disk-2" in {row.volid for row in found.leftovers}
+
+
+def test_only_the_parts_clont_reads_are_kept_of_a_node_report(fake):
+    key = "pve2c-0123456789"
+    fake.data["/nodes/pve-1/report"] = fake.data["/nodes/pve-1/report"].replace(
+        "# pveversion", f"# pvesubscription get\nkey: {key}\nstatus: active\n\n# pveversion")
+    kept: dict = {}
+    with ProxmoxInventory("pve.lab", "clont@pve!ro", SECRET, reports=kept,
+                          report_max_age=3600) as session:
+        session.site(browse=True)
+    assert kept["pve-1"][1].startswith("# lvs")
+    assert key not in kept["pve-1"][1] and "pveversion" not in kept["pve-1"][1]
+    assert "vm-150-disk-0" in kept["pve-1"][1]
 
 
 def test_the_storage_gap_does_not_price_a_listed_leftover_twice(fake):

@@ -108,6 +108,8 @@ _SERVICE = "waste"
 _SITE = "site"  # the "region" of a finding that belongs to no pool
 _CENT = Decimal("0.01")
 _HUNDRED = Decimal(100)
+# a thin volume no guest runs on: lvs prints no data% for it, its size is the whole lv
+_NOT_ACTIVE = "it isn't active, so pve prints no fill level for it and it counts $0"
 # less event history than this proves nothing about a template, so no "never cloned"
 CLONE_MIN_WINDOW_DAYS = 7
 # findings priced on a vm's whole committed storage, snapshot deltas included
@@ -272,6 +274,7 @@ class OnPremWasteCollector:
         found = backups.gone(
             kept, vms, peer_uids, config.namespaces, now, int(self._tuning.onprem_backup_orphan_days)
         )
+        found = self._seen_gone(found)
         monthly = config.monthly()
         shares = (
             {k: v for part in backups.split(kept, monthly) for k, v in part.groups.items()}
@@ -284,6 +287,25 @@ class OnPremWasteCollector:
             )
             for g in found
         ]
+
+    def _seen_gone(self, found: list[backups.Gone]) -> list[backups.Gone]:
+        """drop the groups whose vmid this token couldn't see a guest of: a guest hidden
+        from it would read as gone"""
+        lost = {_vmid(g) for g in found if g.reused_by is None}
+        ask = getattr(self._provider, "hidden_guests", None)
+        if not lost or not callable(ask):
+            return found
+        hidden = ask(lost)
+        if hidden is None:
+            hidden = lost
+        kept = [g for g in found if g.reused_by is not None or _vmid(g) not in hidden]
+        if len(kept) < len(found):
+            log.warning(
+                "%s: %d backup group(s) not called orphans, the token may not see their guests",
+                self._provider.alias,
+                len(found) - len(kept),
+            )
+        return kept
 
     def _site(self) -> SiteInventory:
         # the browsed pass when the provider has one, gc needs the file list
@@ -792,6 +814,9 @@ def unused_findings(
                 "its size isn't readable with a read-only token on that storage, so it "
                 "counts $0"
             )
+        elif not row.exact:
+            monthly = Decimal(0)
+            held = f"up to ~{_gib_fine(row.size_gib)} GiB{where}, {_NOT_ACTIVE}"
         else:
             monthly = row.size_gib * storage_rate
             if monthly < floor:
@@ -832,7 +857,8 @@ def volume_findings(
     floor: Decimal = Decimal(0),
 ) -> list[Finding]:
     """one finding per orphan or stray volume, the volid in the summary. like gc, nothing
-    is dropped under the floor: two or more small ones on one storage fold into one row"""
+    is dropped under the floor: two or more small orphans on one storage fold into one row.
+    a stray keeps its own, it has a guest to go to"""
     out: list[Finding] = []
     small: dict[str, list[volumes.Leftover]] = {}
     rows: list[volumes.Leftover] = []
@@ -840,7 +866,7 @@ def volume_findings(
         if row.datastore is None or row.size_gib is None:
             continue
         rate = ds_rates.get(row.datastore.uid, (_SITE, storage_rate))[1]
-        if row.size_gib * rate < floor:
+        if row.kind == volumes.ORPHAN_VOLUME and row.size_gib * rate < floor:
             small.setdefault(row.datastore.uid, []).append(row)
         else:
             rows.append(row)
@@ -851,6 +877,13 @@ def volume_findings(
         ds = group[0].datastore
         region, rate = ds_rates.get(ds.uid, (_SITE, storage_rate))
         size = sum((g.size_gib for g in group), Decimal(0))
+        held = sum((g.size_gib for g in group if g.exact), Decimal(0))
+        together = (
+            f"~{_gib_fine(size)} GiB together"
+            if held == size
+            else f"up to ~{_gib_fine(size)} GiB together (some aren't active, so pve prints "
+            "no fill level for them and they count $0)"
+        )
         shown = ", ".join(g.volid for g in group[:5])
         more = f" and {len(group) - 5} more" if len(group) > 5 else ""
         doubts = tuple(dict.fromkeys(d for g in group for d in g.doubts))
@@ -861,11 +894,11 @@ def volume_findings(
                 region=region,
                 summary=(
                     f"{len(group)} small volumes on {ds.name} are likely leftovers: no guest "
-                    f"points at them, ~{_gib_fine(size)} GiB together: {shown}{more}. "
+                    f"points at them, {together}: {shown}{more}. "
                     f"{_doubt(doubts)}before reclaiming them, check no guest outside this "
                     "cluster uses them"
                 ),
-                monthly=size * rate,
+                monthly=held * rate,
                 approximate=True,
                 uid=f"{ds.uid}:small-leftovers",
             )
@@ -874,13 +907,18 @@ def volume_findings(
         ds = row.datastore
         region, rate = ds_rates.get(ds.uid, (_SITE, storage_rate))
         age = _age(now - row.created) if row.created else "an unknown time"
+        size = (
+            f"~{_gib_fine(row.size_gib)} GiB"
+            if row.exact
+            else f"up to ~{_gib_fine(row.size_gib)} GiB ({_NOT_ACTIVE})"
+        )
         if row.seen:
             held = (
-                f"~{_gib_fine(row.size_gib)} GiB, unreferenced since clont first saw it "
+                f"{size}, unreferenced since clont first saw it "
                 f"{age} ago (no create time is readable on {ds.name})"
             )
         else:
-            held = f"~{_gib_fine(row.size_gib)} GiB, created {age} ago"
+            held = f"{size}, created {age} ago"
         if row.vm is None:
             summary = (
                 f"{row.volid} on {ds.name} is likely a leftover: it is named for guest "
@@ -903,7 +941,7 @@ def volume_findings(
                 resource_id=f"{ds.name}:{row.volid.split(':', 1)[-1]}",
                 region=region,
                 summary=summary,
-                monthly=row.size_gib * rate,
+                monthly=row.size_gib * rate if row.exact else Decimal(0),
                 approximate=True,
                 uid=row.key,
                 vm=row.vm.uid if row.vm else "",
@@ -1138,20 +1176,18 @@ def _pve_snapshot_summary(
             f"what they hold on {', '.join(vm.snapshot_unsized)} isn't priced, pve doesn't "
             "report a snapshot's size there"
         )
-    kind, _, vmid = vm.uid.partition("/")
-    tool = "pct" if kind == "lxc" else "qm"
-    if len(old) == 1:
-        how = f"`{tool} delsnapshot {vmid} {old[0].name}`"
-    else:
-        how = f"`{tool} delsnapshot {vmid} <name>` for each"
     return (
         f"{vm.name} has {len(old)} of {len(vm.snapshots)} snapshot(s) older than "
         f"{tuning.onprem_snapshot_max_days:g} days: {', '.join(parts)}, {held}"
         + "".join(f". {note}" for note in notes)
         + " — they are likely no longer needed. check no backup or change still relies on "
-        f"them, then remove them on the guest's snapshots tab or with {how}. never remove "
-        "the zfs, lvm or rbd snapshot underneath by hand, the guest config still names it"
+        "them; they are removed on the guest's snapshots tab. never remove the zfs, lvm or "
+        "rbd snapshot underneath by hand, the guest config still names it"
     )
+
+
+def _vmid(gone: backups.Gone) -> str:
+    return (gone.group.guest_uid or "").split("/", 1)[-1]
 
 
 def _backup_tool(name: str) -> str | None:

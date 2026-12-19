@@ -476,3 +476,29 @@ def test_the_last_read_stands_in_when_the_pbs_fails(pve, monkeypatch):
 
     monkeypatch.setattr(pve, "_pbs_reader", broken)
     assert pve.backups() is first
+
+
+def _orphans(pve):
+    recs = OnPremWasteCollector(pve, FinOpsTuning()).recommendations(
+        Period(start=date(2026, 12, 1), end=date(2026, 12, 2))
+    )
+    return [r for r in recs if r.kind == ORPHAN_BACKUP]
+
+
+def test_a_gone_guest_the_token_couldnt_see_is_no_orphan(pve):
+    # no VM.Audit on /vms/150: a guest 150 would be hidden from it
+    del pve._data["/access/permissions"]["/vms/150"]
+    assert _orphans(pve) == []
+
+
+def test_a_token_without_audit_on_vms_calls_no_backup_an_orphan(pve):
+    # a role on a pool only: the rest of the guests are hidden
+    pve._data["/access/permissions"]["/vms"] = {}
+    assert _orphans(pve) == []
+
+
+def test_visibility_that_cant_be_read_judges_no_backup(pve, monkeypatch):
+    monkeypatch.setattr(pve, "hidden_guests", lambda vmids: None)
+    assert _orphans(pve) == []
+    monkeypatch.setattr(pve, "hidden_guests", lambda vmids: set())
+    assert [r.resource.resource_id for r in _orphans(pve)] == ["backups/vm/150"]

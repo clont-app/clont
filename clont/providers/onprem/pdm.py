@@ -231,6 +231,10 @@ class PdmRemote(ProxmoxInventory):
         # no permission check through pdm, and no leftover is judged here to need one
         return True
 
+    def hidden_guests(self, vmids: set[str]) -> set[str]:
+        # ResourceAuditor on /resource sees every guest of a remote, docs ask for that
+        return set()
+
     def _guest_volumes(
         self,
         vms: list[Vm],
