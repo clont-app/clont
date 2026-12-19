@@ -257,9 +257,10 @@ def test_a_guest_stopped_weeks_ago_bills_its_disk_since():
     rows = [r for r in OnPremCostCollector(provider).collect(period)
             if r.service == "vm" and r.resource.resource_id == "erp-legacy"]
     states = {r.period.end: r.dimensions["state"] for r in rows}
+    # it stopped on this day at the clock's time now, so the day is either
     halted = end - timedelta(days=24)
     assert states[period.start] == "running"
-    assert all(s == "stopped" for d, s in states.items() if d >= halted)
+    assert all(s == "stopped" for d, s in states.items() if d > halted)
     made = {r.period.end for r in OnPremCostCollector(provider).collect(period)
             if r.service == "vm" and r.resource.resource_id == "build-01"}
     assert min(made) == end - timedelta(days=8)
