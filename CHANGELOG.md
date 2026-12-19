@@ -52,6 +52,11 @@
   cluster-wide, and the pool still bills the whole card. a line a node names drops the
   site's copy of it. on proxmox each node's subscription goes on its own card. the pool
   record carries `node_monthly` and each node's rates, a vm record the rates it paid
+- proxmox network metering: each guest's traffic in and out a day (`net_in_gib`,
+  `net_out_gib` on its record), off the same month rrd the backfill reads, so no extra
+  call. pve counts every byte on the guest's nics, the bridge neighbours too: a meter,
+  not an egress bill. `network.price_in_gib` / `price_out_gib` make it a `network` spend
+  line per guest a day, on top of the card. `network.meter: false` turns it off
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
   subscriptions show up in the report

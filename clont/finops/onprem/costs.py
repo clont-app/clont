@@ -23,6 +23,10 @@ Four decisions live here, and they are the ones that make the numbers add up:
   mounted must not blank the spend for the rest of the site; but if *every* pool fails
   the collector raises, because a $0.00 report is worse than an error
 
+**proxmox traffic is metered and priced only on ask**: each guest's bytes a day off the
+rrd ride on its record (`net_in_gib`, `net_out_gib`), and with `network.price_*_gib` set
+a `network` record per guest a day adds them as spend on top of the card.
+
 **The cost of a record is always what the vm reserved**, never the p95 it ran at — that
 is the money the operator's invoice is made of, and a spend line that quietly billed
 measured usage would make the site total smaller than the bill. The measured half rides
@@ -44,6 +48,7 @@ from clont.core.registry import register
 from clont.finops.models import CostRecord, Recommendation
 from clont.finops.onprem import subscription
 from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate, node_rates
+from clont.providers.onprem.history import Rebuilt, Traffic
 from clont.providers.onprem.inventory import Pool, SiteInventory, vm_place
 from clont.providers.onprem.metrics import Usage
 from clont.providers.onprem.provider import OnPremProvider
@@ -54,6 +59,7 @@ _USD = "USD"
 _SERVICE = "onprem"
 _VM = "vm"
 _HEADROOM = "headroom"
+_NETWORK = "network"
 # the month the rates are quoted against, so a day is this share of it
 _DAY_SHARE = Decimal(24) / Decimal(HOURS_PER_MONTH)
 _CENT = Decimal("0.01")
@@ -73,12 +79,16 @@ class OnPremCostCollector:
 
     def collect(self, period: Period) -> list[CostRecord]:
         site = self._provider.inventory()
+        built = self._history(period)
+        traffic = built.traffic if built is not None else {}
         day = period.end
         records: list[CostRecord] = []
         failed: list[str] = []
         for pool in site.pools:
             try:
-                records.extend(self._pool_records(pool, day, site.usage))
+                records.extend(
+                    self._pool_records(pool, day, site.usage, traffic=traffic.get(day))
+                )
             except ConfigError as exc:
                 # a pool with no capacity is a failed measurement, not free iron
                 log.warning("%s: pool %s not priced: %s", self._provider.alias, pool.key, exc)
@@ -87,38 +97,52 @@ class OnPremCostCollector:
             raise ConfigError(f"no pool could be priced: {', '.join(failed)}")
         self._log_leftovers(site)
         self._log_cpu_rule(site)
-        return records + self._past(period)
+        return records + self._past(period, built)
 
-    def _past(self, period: Period) -> list[CostRecord]:
-        """the window's days before the pass, off the rrd where the site keeps one"""
+    def _history(self, period: Period) -> Rebuilt | None:
+        """the window off the rrd where the site keeps one: its days before the pass put
+        back, and every day's traffic, the pass's own day too"""
         history = getattr(self._provider, "history", None)
-        days = [period.start + timedelta(days=i) for i in range((period.end - period.start).days)]
-        built = history(days) if history is not None and days else None
+        if history is None:
+            return None
+        days = [
+            period.start + timedelta(days=i) for i in range((period.end - period.start).days + 1)
+        ]
+        return history(days)
+
+    def _past(self, period: Period, built: Rebuilt | None) -> list[CostRecord]:
+        """the window's days before the pass, off the rrd"""
         if built is None:
             return []
+        past = {day: site for day, site in built.days.items() if day < period.end}
+        unreached = [day for day in built.unreached if day < period.end]
         records: list[CostRecord] = []
-        for day, site in sorted(built.days.items()):
+        for day, site in sorted(past.items()):
             for pool in site.pools:
                 try:
-                    records.extend(self._pool_records(pool, day, site.usage, source="rrd"))
+                    records.extend(
+                        self._pool_records(
+                            pool, day, site.usage, source="rrd", traffic=built.traffic.get(day)
+                        )
+                    )
                 except ConfigError as exc:
                     log.debug("%s: pool %s on %s not priced: %s", self._provider.alias,
                               pool.key, day, exc)
-        if built.days:
+        if past:
             log.info(
                 "%s: %d past day(s) priced off the rrd, %s to %s",
                 self._provider.alias,
-                len(built.days),
-                min(built.days),
-                max(built.days),
+                len(past),
+                min(past),
+                max(past),
             )
-        if built.unreached:
+        if unreached:
             log.info(
                 "%s: %d day(s) before the rrd reaches have no spend: %s to %s",
                 self._provider.alias,
-                len(built.unreached),
-                min(built.unreached),
-                max(built.unreached),
+                len(unreached),
+                min(unreached),
+                max(unreached),
             )
         if built.unread:
             log.info(
@@ -138,6 +162,7 @@ class OnPremCostCollector:
         day: date,
         usage: dict[str, Usage] | None = None,
         source: str | None = None,
+        traffic: dict[str, Traffic] | None = None,
     ) -> list[CostRecord]:
         own = self._provider.site.card_for(pool.key, pool.name)
         prices = self._prices()
@@ -192,6 +217,7 @@ class OnPremCostCollector:
                 # proxmox: the nodes its replication copies sit on, in its disk figure
                 | ({"replicated_to": ",".join(vm.replicas)} if vm.replicas else {})
                 | _node_rate_dimensions(result, vm.host)
+                | _traffic_dimensions((traffic or {}).get(vm.uid))
                 | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid])
                 | _cpu_dimensions(vm, measured.get(vm.uid)),
             )
@@ -223,7 +249,53 @@ class OnPremCostCollector:
                 | {"headroom_monthly": _num(headroom)},
             )
         )
-        return records
+        return records + self._network_records(pool, when, shared, traffic)
+
+    def _network_records(
+        self, pool: Pool, when: Period, shared: dict[str, str], traffic: dict[str, Traffic] | None
+    ) -> list[CostRecord]:
+        """a guest's traffic that day at the operator's price per GiB, when there is one.
+        spend on top of the card, the card pays for the iron and not for transit"""
+        prices = getattr(self._provider.site, "network", None)
+        if not traffic or prices is None or not prices.priced:
+            return []
+        labels = pool.labels()
+        out: list[CostRecord] = []
+        for vm in pool.vms:
+            moved = traffic.get(vm.uid)
+            if moved is None:
+                continue
+            amount = moved.in_gib * prices.price_in_gib + moved.out_gib * prices.price_out_gib
+            money = amount.quantize(_CENT, rounding=ROUND_HALF_UP)
+            if money <= 0:
+                continue
+            out.append(
+                CostRecord(
+                    cloud=str(Cloud.ONPREM),
+                    service=_NETWORK,
+                    period=when,
+                    alias=self._provider.alias,
+                    cost=Money(amount=money, currency=_USD),
+                    resource=CloudResource(
+                        cloud=Cloud.ONPREM,
+                        service=_NETWORK,
+                        resource_id=labels[vm.uid],
+                        region=pool.key,
+                        alias=self._provider.alias,
+                        tags=vm.tags or (),
+                        place=vm_place(vm, pool),
+                    ),
+                    tags=record_tags(vm.tags, self._required),
+                    dimensions=shared
+                    | {"host": vm.host or "", "moref": vm.uid}
+                    | _traffic_dimensions(moved)
+                    | {
+                        "price_in_gib": _num(prices.price_in_gib),
+                        "price_out_gib": _num(prices.price_out_gib),
+                    },
+                )
+            )
+        return out
 
     def _prices(self):
         return getattr(self._provider.site, "subscription", None)
@@ -332,6 +404,13 @@ def _node_dimensions(result: dict) -> dict[str, str]:
         "node_overcommit_vcpu": each(lambda node: node["overcommit"]["vcpu"]),
         "node_cards_unplaced": ",".join(result["folded"]),
     }
+
+
+def _traffic_dimensions(moved: Traffic | None) -> dict[str, str]:
+    """what the guest's nics moved that day, off its rrd. absent when it wasn't read"""
+    if moved is None:
+        return {}
+    return {"net_in_gib": _num(moved.in_gib), "net_out_gib": _num(moved.out_gib)}
 
 
 def _node_rate_dimensions(result: dict, host: str | None) -> dict[str, str]:

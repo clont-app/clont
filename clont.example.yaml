@@ -92,6 +92,10 @@ aws:
 #       #   nodes:
 #       #     pve-1: {hardware_capex: 24000, power_and_cooling: 120}
 #       #     pve-2: {hardware_capex: 9000, power_and_cooling: 60}
+#     network:                     # proxmox: each guest's traffic a day, off its rrd
+#       meter: true                # every byte on its nics, the bridge neighbours too
+#       price_out_gib: 0           # set, a `network` line per guest a day, on top of the card
+#       price_in_gib: 0            # price only what the card doesn't pay, a transit bill
 
 # Kubernetes. Not a provider: a cluster is a *source*, priced through a pool that
 # already exists. priced_by names a site under `onprem:` (its vms) or an account

@@ -8,6 +8,11 @@ and the members left out that the rrd had not met yet.
 the rrd keeps a guest's boot disk and its cpu count, never its other disks or what bounds
 an lxc, so disks, an lxc's cpu rule, tags and the card are today's. a guest deleted since
 is in no list any more and is not in a past day either, its share stays in headroom
+
+the same slots meter each guest's traffic: `netin`/`netout` are bytes a second over the
+slot, so a day is their sum times the slot's length. pve counts every byte on the
+guest's nics, traffic to its neighbours on the same bridge too, so this is a meter of
+what it moved and not an internet egress bill
 """
 
 from __future__ import annotations
@@ -31,10 +36,13 @@ class Slots:
 
     first: date | None = None
     days: dict[date, tuple[dict, ...]] = field(default_factory=dict)
+    # seconds a slot covers, the most common gap between two. none with under two slots
+    step: float | None = None
 
     @classmethod
     def of(cls, rows: object) -> Slots:
         by_day: dict[date, list[dict]] = {}
+        times: list[float] = []
         for row in rows if isinstance(rows, list) else ():
             if not isinstance(row, dict) or not isinstance(row.get("time"), int | float):
                 continue
@@ -43,8 +51,17 @@ class Slots:
                 continue
             day = datetime.fromtimestamp(row["time"], UTC).date()
             by_day.setdefault(day, []).append(row)
+            times.append(float(row["time"]))
         days = {d: tuple(sorted(r, key=lambda x: x["time"])) for d, r in by_day.items()}
-        return cls(first=min(days) if days else None, days=days)
+        return cls(first=min(days) if days else None, days=days, step=_step(times))
+
+
+@dataclass(frozen=True, slots=True)
+class Traffic:
+    """what a guest's nics moved in one day"""
+
+    in_gib: Decimal
+    out_gib: Decimal
 
 
 @dataclass(slots=True)
@@ -56,6 +73,8 @@ class Rebuilt:
     unreached: list[date] = field(default_factory=list)
     # guests whose rrd didn't come back: priced as they are today on every day
     unread: list[str] = field(default_factory=list)
+    # day -> guest uid -> its traffic, for every day asked about the guest's rrd covers
+    traffic: dict[date, dict[str, Traffic]] = field(default_factory=dict)
 
 
 def rebuild(
@@ -63,9 +82,14 @@ def rebuild(
     nodes: dict[str, Slots | None],
     guests: dict[str, Slots | None],
     days: list[date],
+    now: float | None = None,
 ) -> Rebuilt:
-    """each of `days` as a site, off the rrd slots. `None` is an rrd that wasn't read"""
-    out = Rebuilt(unread=sorted(vm.name for vm in site.vms() if guests.get(vm.uid) is None))
+    """each of `days` as a site, off the rrd slots. `None` is an rrd that wasn't read,
+    `now` when the slots were read, so the one still being filled is not metered"""
+    out = Rebuilt(
+        unread=sorted(vm.name for vm in site.vms() if guests.get(vm.uid) is None),
+        traffic=traffic(guests, days, now),
+    )
     for day in sorted(days):
         if not any(s is not None and day in s.days for s in nodes.values()):
             out.unreached.append(day)
@@ -129,3 +153,40 @@ def _vm(vm: Vm, slots: Slots | None, day: date, length: int = 0) -> Vm | None:
     if vm.uid.startswith("qemu/") and isinstance(cpus, int | float) and cpus >= 1:
         changes["vcpu"] = int(cpus)
     return replace(vm, **changes)
+
+
+def traffic(
+    guests: dict[str, Slots | None], days: list[date], now: float | None = None
+) -> dict[date, dict[str, Traffic]]:
+    """each guest's bytes in and out a day: the slots' rates times the slot length. a slot
+    with no rate (the guest was off) moved nothing. the slot still being filled is left
+    out, its rate is an average of the part that's over"""
+    out: dict[date, dict[str, Traffic]] = {}
+    for uid, slots in guests.items():
+        if slots is None or slots.step is None:
+            continue
+        step = Decimal(str(slots.step))
+        for day in days:
+            rows = tuple(
+                r for r in slots.days.get(day, ()) if now is None or r["time"] + slots.step <= now
+            )
+            if not rows:
+                continue
+            moved = Traffic(
+                in_gib=_bytes(rows, "netin") * step / BYTES_PER_GIB,
+                out_gib=_bytes(rows, "netout") * step / BYTES_PER_GIB,
+            )
+            out.setdefault(day, {})[uid] = moved
+    return out
+
+
+def _bytes(rows: tuple[dict, ...], key: str) -> Decimal:
+    return sum(
+        (Decimal(str(r[key])) for r in rows if isinstance(r.get(key), int | float) and r[key] > 0),
+        Decimal(0),
+    )
+
+
+def _step(times: list[float]) -> float | None:
+    gaps = sorted(b - a for a, b in zip(sorted(times), sorted(times)[1:], strict=False) if b > a)
+    return gaps[len(gaps) // 2] if gaps else None

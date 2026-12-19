@@ -173,10 +173,13 @@ class OnPremProvider:
         return site
 
     def history(self, days: list[date]) -> Rebuilt | None:
-        """`days` before the pass, rebuilt off proxmox's rrd so the first run already has
-        a month to date. none on vsphere, with `inventory.backfill: false`, or when the
-        read failed: then the pass's own day is all the spend there is"""
-        if self._config.kind != "proxmox" or not self._config.backfill or not days:
+        """`days` rebuilt off proxmox's rrd so the first run already has a month to date,
+        and each guest's traffic on them. none on vsphere, with `inventory.backfill: false`
+        and `network.meter: false`, or when the read failed: then the pass's own day is
+        all the spend there is. backfill off, no day is rebuilt; meter off, no traffic"""
+        backfill = self._config.backfill
+        meter = self.site.network.meter
+        if self._config.kind != "proxmox" or not (backfill or meter) or not days:
             return None
         today = datetime.now(UTC).date()
         wanted = tuple(sorted(days))
@@ -189,6 +192,10 @@ class OnPremProvider:
         except Exception as exc:  # noqa: BLE001 - the past is extra, the pass still bills
             log.warning("%s: past days not read off the rrd: %s", self.alias, exc)
             return None
+        if not backfill:
+            built = Rebuilt(traffic=built.traffic)
+        if not meter:
+            built.traffic = {}
         self._history = (today, wanted, built)
         return built
 

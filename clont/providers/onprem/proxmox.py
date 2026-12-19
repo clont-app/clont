@@ -317,7 +317,7 @@ class ProxmoxInventory:
             kind, vmid = vm.uid.split("/", 1)
             found = self._try(f"/nodes/{vm.host}/{kind}/{vmid}/rrddata", **_MONTH)
             guests[vm.uid] = Slots.of(found) if isinstance(found, list) else None
-        return rebuild(site, nodes, guests, days)
+        return rebuild(site, nodes, guests, days, now=time.time())
 
     def _try(self, path: str, /, **params: object) -> Any:
         # one node or guest failing is not the pass, a missing privilege still is

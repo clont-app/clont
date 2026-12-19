@@ -407,6 +407,20 @@ onprem:
 - the first run already has a month to date: the spend window's past days are put
   back off the same rrd (who existed, what ran, at what size), one read per node and
   guest a day. `inventory.backfill: false` turns it off.
+- the same rrd meters each guest's traffic a day: `net_in_gib` and `net_out_gib` on
+  its cost record, its nics' bytes summed over the day's slots. pve counts every byte,
+  the guests on the same bridge too, so it is a meter of what a guest moved and not an
+  internet egress bill. a price per GiB makes it a `network` spend line per guest a
+  day, on top of the card, so set one only for what the card doesn't already pay (a
+  metered transit bill). `network.meter: false` turns the meter off:
+
+  ```yaml
+  onprem:
+    lab:
+      network:
+        price_out_gib: 0.02     # in the card's currency
+        price_in_gib: 0
+  ```
 - an lxc is billed on its `cores`. one with only a `cpulimit` is billed on that
   fraction (1.5 cores). one with neither may use every core of its node and holds
   none, so it is billed on its p95 cores once measured, and on ram and disk only

@@ -246,6 +246,21 @@ class SubscriptionConfig(_Model):
         return getattr(self, level)
 
 
+class NetworkConfig(_Model):
+    """proxmox: each guest's traffic a day off its rrd, and what a GiB of it costs, if
+    anything. pve counts every byte on its nics, neighbours on the bridge too"""
+
+    meter: bool = True
+    # in the card's currency. zero, the traffic is metered and priced nowhere: price
+    # only what the card doesn't already pay for, a metered transit bill
+    price_in_gib: Decimal = Field(default=Decimal(0), ge=0)
+    price_out_gib: Decimal = Field(default=Decimal(0), ge=0)
+
+    @property
+    def priced(self) -> bool:
+        return self.price_in_gib > 0 or self.price_out_gib > 0
+
+
 class OnPremSite(_Model):
     """One site: where to read it, the default card, and the clusters that differ.
 
@@ -258,6 +273,7 @@ class OnPremSite(_Model):
     weights: Weights = Field(default_factory=Weights)
     clusters: dict[str, ClusterConfig] = Field(default_factory=dict)
     subscription: SubscriptionConfig = Field(default_factory=SubscriptionConfig)
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
     # set only by `with_default_card`, never from yaml: rate_card is one host's guess
     _per_host: bool = PrivateAttr(default=False)
 
@@ -348,6 +364,7 @@ __all__ = [
     "DEFAULT_PVE_HOST_CARD",
     "ClusterConfig",
     "InventoryConfig",
+    "NetworkConfig",
     "OnPremSite",
     "RateCard",
     "Weights",
