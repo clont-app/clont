@@ -271,9 +271,10 @@ def test_the_cost_pass_reads_no_pointers(fake):
     with ProxmoxInventory("pve.lab", "clont@pve!ro", SECRET) as session:
         site = session.site()
     assert site.volumes is None
-    assert not [
-        r for r in fake.requests if r["path"].endswith(("/pending", "/tasks", "/report"))
-    ]
+    assert not [r for r in fake.requests if r["path"].endswith(("/pending", "/tasks"))]
+    # the report it does read, for what thin disks hold: once a node
+    reports = [r["path"] for r in fake.requests if r["path"].endswith("/report")]
+    assert sorted(reports) == ["/nodes/pve-1/report", "/nodes/pve-2/report"]
 
 
 def test_every_call_is_a_read(fake):

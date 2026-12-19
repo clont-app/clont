@@ -1234,8 +1234,8 @@ def _thin_findings(pool: Pool, tuning: FinOpsTuning) -> list[Finding]:
             summary=(
                 f"{datastore.name} is thin-provisioned {datastore.overcommit:.2f}x: "
                 f"{_gib(datastore.provisioned_gib)} GiB promised on "
-                f"{_gib(datastore.capacity_gib)} GiB, {_gib(datastore.free_gib)} GiB free — "
-                "it fills before the vms notice"
+                f"{_gib(datastore.capacity_gib)} GiB{_copies(datastore)}, "
+                f"{_gib(datastore.free_gib)} GiB free — it fills before the vms notice"
             ),
             monthly=Decimal(0),
             uid=datastore.uid,
@@ -1243,6 +1243,14 @@ def _thin_findings(pool: Pool, tuning: FinOpsTuning) -> list[Finding]:
         for datastore in pool.datastores
         if datastore.overcommit >= limit
     ]
+
+
+def _copies(datastore) -> str:
+    # ceph: capacity is after replication, say so or the raw disks look missing
+    if datastore.copies is None:
+        return ""
+    raw = f" of {_gib(datastore.raw_gib)} GiB raw" if datastore.raw_gib else ""
+    return f" usable ({datastore.copies:g} copies{raw})"
 
 
 @dataclass(frozen=True, slots=True)

@@ -364,6 +364,15 @@ onprem:
   storages that can't hold guest disks (iso/backup only) aren't counted.
 - usage comes from each guest's rrd (week or month series), so idle/rightsize
   work.
+- a thin lvm or zfs disk is billed on what it holds, off the node report (data% of
+  the lv, a zvol's refer), not its size; an inactive thin lv prints no data% and bills
+  its size, so does ceph rbd. the report is seconds of work on a node, so a pass that
+  only bills reuses one up to 6 hours old; the waste pass reads it fresh.
+- a storage replication job's copy on another node is its guest's space, in its disk
+  figure, and the record says `replicated_to`.
+- `thin-overcommit` works on proxmox: what every disk on a storage may grow to comes
+  off the guest configs. a hyperconverged ceph says its copies and raw size; pve reports
+  rbd after replication, and two pools on one crush root count their free space once.
 - snapshots are sized where the storage says: a ram state's volume (lvm, zfs) and a
   disk's snapshots on a sparse zfs pool or a container subvol (`zfs list` used minus
   refer, off the node report). lvm-thin, ceph rbd and qcow2 don't say, so the

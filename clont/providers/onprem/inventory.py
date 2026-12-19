@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -117,6 +118,13 @@ class Datastore:
     # thin space the datastore promises past what the visible vms claim on it. vcenter
     # drops a vm this login can't see from every list, this sum is the one it doesn't filter
     hidden_gib: Decimal = Decimal(0)
+    # ceph: raw bytes written per byte stored (3 for three copies, 1.5 for 4+2 erasure)
+    # and the raw size under its crush root. capacity is already after replication
+    copies: Decimal | None = None
+    raw_gib: Decimal | None = None
+    # storages whose free space is the same space (ceph pools on one crush root): the
+    # pool counts it once
+    free_group: str | None = None
 
     @property
     def overcommit(self) -> Decimal:
@@ -212,6 +220,9 @@ class Vm:
     # the storages of snapshotted disks that don't say: lvm-thin, rbd, qcow2, a zfs zvol
     # with a reservation, a linked clone or a replicated disk
     snapshot_unsized: tuple[str, ...] = ()
+    # proxmox: the nodes a replication job keeps a copy of its local disks on. those
+    # copies are in its committed, it is what its failover costs
+    replicas: tuple[str, ...] = ()
 
     @property
     def running(self) -> bool:
@@ -278,7 +289,7 @@ class Pool:
         return {
             "vcpu": Decimal(sum(host.cores for host in self.hosts)),
             "ram_gib": sum((host.ram_gib for host in self.hosts), Decimal(0)),
-            "storage_gib": sum((ds.capacity_gib for ds in self.datastores), Decimal(0)),
+            "storage_gib": storage_capacity(self.datastores),
         }
 
     def labels(self) -> dict[str, str]:
@@ -324,6 +335,21 @@ class Pool:
     @property
     def incomplete_vms(self) -> tuple[str, ...]:
         return tuple(vm.name for vm in self.vms if vm.incomplete)
+
+
+def storage_capacity(datastores: Iterable[Datastore]) -> Decimal:
+    """what the datastores hold, a free space two of them report counted once. two ceph
+    pools on one crush root each say used + the same max avail"""
+    total = Decimal(0)
+    seen: set[str] = set()
+    for ds in datastores:
+        if ds.free_group is not None and ds.free_group in seen:
+            total += ds.capacity_gib - ds.free_gib
+            continue
+        if ds.free_group is not None:
+            seen.add(ds.free_group)
+        total += ds.capacity_gib
+    return total
 
 
 def vm_place(vm: Vm, pool: Pool | None) -> tuple[str, ...]:

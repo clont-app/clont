@@ -180,6 +180,8 @@ class OnPremCostCollector:
                     "disk_gib": _num(vm.committed_gib),
                     "disk_promised_gib": _num(vm.disk_gib),
                 }
+                # proxmox: the nodes its replication copies sit on, in its disk figure
+                | ({"replicated_to": ",".join(vm.replicas)} if vm.replicas else {})
                 | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid])
                 | _cpu_dimensions(vm, measured.get(vm.uid)),
             )
@@ -288,6 +290,13 @@ def _pool_dimensions(pool: Pool, result: dict, measured: dict[str, Usage]) -> di
         "vms": str(len(pool.vms)),
         "incomplete_vms": ",".join(pool.incomplete_vms),
         "shared_datastores": ",".join(pool.shared_datastores),
+        # ceph: capacity is what is left after its copies, the raw disks are this many
+        "storage_copies": ",".join(
+            f"{ds.name}={ds.copies:g}" for ds in pool.datastores if ds.copies is not None
+        ),
+        "storage_raw_gib": ",".join(
+            f"{ds.name}={_num(ds.raw_gib)}" for ds in pool.datastores if ds.raw_gib is not None
+        ),
         # how much of the pool's spend is actually backed by a measurement. a report that
         # says "40% wasted" off three measured vms out of ninety is a lie with a number
         "measured_vms": str(sum(1 for vm in pool.vms if vm.uid in measured)),

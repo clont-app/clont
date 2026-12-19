@@ -40,6 +40,12 @@
   subvol (used minus refer); lvm-thin, rbd and qcow2 are named instead of priced. the
   finding speaks pve (snapshots tab, `qm` / `pct delsnapshot`), keeps its price next
   to a stopped-vm line, and those GiB come off `unaccounted-storage`
+- proxmox storage awareness: a thin lvm or zfs disk bills what it holds (off the node
+  report, reused for up to 6 hours by a pass that only bills), not its size. a
+  replication job's copy on another node is its guest's space (`replicated_to`).
+  `thin-overcommit` now fires on proxmox, off the guest configs' sizes. a hyperconverged
+  ceph says its copies and raw size (`storage_copies`, `storage_raw_gib`), and two
+  pools on one crush root count their shared free space once
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
   subscriptions show up in the report

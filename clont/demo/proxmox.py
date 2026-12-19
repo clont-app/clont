@@ -332,6 +332,17 @@ def api(now: float | None = None) -> dict[str, Any]:
          "content": "images,rootdir"},
     ]
     data["/cluster/replication"] = []
+    # a hyperconverged ceph, three copies: pve's rbd storage already reports what is
+    # left after them, the pool list says so
+    raw = CEPH_GIB * 3 * GIB / 0.95
+    data["/nodes/pve-a/ceph/pool"] = [
+        {"pool_name": "rbd", "pool": 2, "type": "replicated", "size": 3, "min_size": 2,
+         "crush_rule": 0, "crush_rule_name": "replicated_rule", "bytes_used": 3600 * 3 * GIB,
+         "percent_used": 0.3, "pg_num": 128, "pg_autoscale_mode": "on",
+         "autoscale_status": {"pool_name": "rbd", "pool_id": 2, "raw_used_rate": 3,
+                              "subtree_capacity": int(raw), "crush_root_id": -1,
+                              "raw_used": 3600 * 3 * GIB, "logical_used": 3600 * GIB}},
+    ]
 
     resources = []
     for guest in GUESTS:

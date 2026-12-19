@@ -100,9 +100,15 @@ class ProxmoxInventory:
         verify_ssl: bool = True,
         ca_bundle: str | None = None,
         tag_keys: tuple[str, ...] | list[str] = DEFAULT_TAG_KEYS,
+        reports: dict[str, tuple[float, str]] | None = None,
+        report_max_age: float = 0.0,
     ) -> None:
         if not endpoint:
             raise ConfigError("proxmox endpoint is empty")
+        # node -> (monotonic time, text) of its report, kept by the provider across passes
+        self._reports = {} if reports is None else reports
+        self._report_max_age = report_max_age
+        self._read: dict[str, str | None] = {}
         self._tag_keys = tuple(tag_keys)
         self.endpoint = endpoint
         self.port = port
@@ -182,18 +188,23 @@ class ProxmoxInventory:
             else None
         )
         datastores, volumes, listing = self._storages(sorted(online), config or {})
+        # what each thin or zfs volume holds, off the node report. a waste pass reads it
+        # fresh, a pass that only bills takes one a few hours old
+        held, snapped = self._occupancy(datastores, config, fresh=browse)
+        replicas = self._replicas()
         guests = _rows(self.get("/cluster/resources", type="vm"))
         configs: dict[str, dict | None] = {}
         vms = [
-            self._vm(r, online, datastores, volumes, configs)
+            self._vm(r, online, datastores, volumes, configs, held, replicas or {})
             for r in guests
             if r.get("vmid") is not None
         ]
         vms.sort(key=lambda vm: vm.uid)
+        datastores = self._promised(datastores, vms, configs, held, replicas or {})
+        datastores = self._ceph(datastores, config, sorted(online))
         guest_volumes = None
         if browse:
-            found, whole, why, snapped = self._listing(datastores, listing, config)
-            replicas = self._replicas()
+            found, whole, why = self._listing(datastores, listing, config)
             taken: dict[str, dict[str, dict]] = {}
             guest_volumes = self._guest_volumes(
                 vms, configs, datastores, (found, whole, why), online, replicas, taken
@@ -440,9 +451,9 @@ class ProxmoxInventory:
         datastores: dict[str, Datastore],
         listing: tuple[list[Volume], set[str]],
         config: dict[str, dict] | None,
-    ) -> tuple[list[Volume], set[str], dict[str, str], dict[str, int]]:
-        """every guest volume a read-only token can see, the datastores listed whole, why
-        the rest aren't, and volume key -> what its snapshots hold where zfs says.
+    ) -> tuple[list[Volume], set[str], dict[str, str]]:
+        """every guest volume a read-only token can see, the datastores listed whole, and
+        why the rest aren't.
 
         a thin lvm, plain lvm or zfs pool is read off the node report (`# lvs`,
         `# zfs list`), which Sys.Audit gets whole. any other storage counts only if this
@@ -454,18 +465,14 @@ class ProxmoxInventory:
         found: dict[str, Volume] = {}
         whole: set[str] = set()
         why: dict[str, str] = {}
-        snapped: dict[str, int] = {}
-        reports: dict[str, str | None] = {}
         everything: dict | None = None
         for uid, ds in sorted(datastores.items()):
             sid = uid.rsplit("/", 1)[-1]
             kind = ds.kind or ""
             if kind in REPORT_TYPES and config is not None and sid in config:
                 node = ds.mount_hosts[0] if ds.mount_hosts else ""
-                if node not in reports:
-                    found_report = self._soft(f"/nodes/{node}/report") if node else None
-                    reports[node] = found_report if isinstance(found_report, str) else None
-                rows = _report_volumes(reports[node] or "", config[sid])
+                text = self._report(node, fresh=True) if node else None
+                rows = _report_volumes(text or "", config[sid])
                 if rows is None:
                     why[uid] = f"the node report of {node or 'its node'} didn't come back"
                     continue
@@ -483,8 +490,6 @@ class ProxmoxInventory:
                         created=known.created if known else None,
                         exact=exact,
                     )
-                for name, held in _report_snapshot_bytes(reports[node] or "", config[sid]).items():
-                    snapped[_volume_key(uid, f"{sid}:{name}")] = held
                 whole.add(uid)
                 continue
             if uid not in answered:
@@ -502,7 +507,137 @@ class ProxmoxInventory:
                 if volume.datastore == uid:
                     found[volume.key] = volume
             whole.add(uid)
-        return sorted(found.values(), key=lambda v: v.key), whole, why, snapped
+        return sorted(found.values(), key=lambda v: v.key), whole, why
+
+    def _report(self, node: str, *, fresh: bool) -> str | None:
+        """a node's report, once a pass. it is seconds of work on the node, so a pass
+        that only bills takes one up to `report_max_age` old; a stale one beats none"""
+        if node in self._read:
+            return self._read[node]
+        kept = self._reports.get(node)
+        if kept is not None and not fresh and time.monotonic() - kept[0] < self._report_max_age:
+            text: str | None = kept[1]
+        else:
+            found = self._soft(f"/nodes/{node}/report")
+            text = found if isinstance(found, str) else None
+            if text is not None:
+                self._reports[node] = (time.monotonic(), text)
+            elif kept is not None and not fresh:
+                text = kept[1]
+        self._read[node] = text
+        return text
+
+    def _occupancy(
+        self, datastores: dict[str, Datastore], config: dict[str, dict] | None, *, fresh: bool
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        """volume key -> what the volume itself holds, and -> what its snapshots hold, for
+        every thin lvm, lvm and zfs volume the node report sizes. a read-only token sees
+        no guest volume in a content list, so without this a thin disk bills its promise.
+        an inactive thin volume prints no data%: not here, its disk bills its promise"""
+        held: dict[str, int] = {}
+        snapped: dict[str, int] = {}
+        for uid, ds in sorted(datastores.items()):
+            sid = uid.rsplit("/", 1)[-1]
+            if (ds.kind or "") not in REPORT_TYPES or config is None or sid not in config:
+                continue
+            node = ds.mount_hosts[0] if ds.mount_hosts else ""
+            text = self._report(node, fresh=fresh) if node else None
+            if text is None:
+                continue
+            snaps = _report_snapshot_bytes(text, config[sid])
+            for name, size, exact in _report_volumes(text, config[sid]) or []:
+                key = _volume_key(uid, f"{sid}:{name}")
+                if name in snaps:
+                    snapped[key] = snaps[name]
+                if exact:
+                    # zfs used counts the snapshots, they are priced on their own
+                    held[key] = max(size - snaps.get(name, 0), 0)
+        return held, snapped
+
+    def _promised(
+        self,
+        datastores: dict[str, Datastore],
+        vms: list[Vm],
+        configs: dict[str, dict | None],
+        held: dict[str, int],
+        replicas: dict[str, tuple[str, ...]],
+    ) -> dict[str, Datastore]:
+        """what every disk on a storage may grow to: its used space plus each thin disk's
+        unwritten promise, at least every disk's size. a content list shows that to a
+        token that may change disks only, the guest configs and the report show it to
+        any. what thin-overcommit is judged on"""
+        size: dict[str, dict[str, int]] = {}
+        for vm in vms:
+            config = configs.get(vm.uid)
+            if not config:
+                continue
+            kind, vmid = vm.uid.split("/", 1)
+            node = vm.host or ""
+            for storage, volid, full in _disks(kind, config):
+                key = _resolve(volid, node, datastores)
+                stores = [key]
+                if key.startswith(_ds_uid(storage, node, False) + ":"):
+                    stores += [
+                        _volume_key(_ds_uid(storage, target, False), volid)
+                        for target in replicas.get(vmid, ())
+                    ]
+                for one in stores:
+                    # a replica counts once the job has written it
+                    if one == key or one in held:
+                        size.setdefault(one.split(":", 1)[0], {})[one] = full
+        out = {}
+        for uid, ds in datastores.items():
+            disks = size.get(uid, {})
+            if not disks:
+                out[uid] = ds
+                continue
+            used = ds.capacity_gib - ds.free_gib
+            unwritten = sum(
+                (max(full - held[key], 0) for key, full in disks.items() if key in held), 0
+            )
+            promised = max(
+                used + Decimal(unwritten) / BYTES_PER_GIB,
+                Decimal(sum(disks.values())) / BYTES_PER_GIB,
+                ds.provisioned_gib,
+            )
+            out[uid] = replace(ds, provisioned_gib=promised)
+        return out
+
+    def _ceph(
+        self, datastores: dict[str, Datastore], config: dict[str, dict] | None, nodes: list[str]
+    ) -> dict[str, Datastore]:
+        """a hyperconverged ceph pool's copies and raw size. pve already reports an rbd
+        storage after replication (stored plus max avail), so that stays its capacity;
+        two pools on one crush root share the same max avail, and the pool counts it
+        once. an external ceph (`monhost`) is another cluster's, nothing to read here"""
+        rbd = {
+            uid: ds for uid, ds in datastores.items()
+            if ds.kind == "rbd" and config is not None
+            and not _text(config.get(uid.rsplit("/", 1)[-1], {}).get("monhost"))
+        }
+        if not rbd or not nodes:
+            return datastores
+        found = self._try(f"/nodes/{nodes[0]}/ceph/pool")
+        if not isinstance(found, list):
+            return datastores
+        pools = {_text(r.get("pool_name")): r for r in _rows(found)}
+        out = dict(datastores)
+        for uid, ds in rbd.items():
+            sid = uid.rsplit("/", 1)[-1]
+            row = pools.get(_text(config[sid].get("pool")) or "rbd")
+            if row is None:
+                continue
+            auto = row.get("autoscale_status") if isinstance(row.get("autoscale_status"), dict) else {}
+            rate = _num(auto.get("raw_used_rate")) or _num(row.get("size"))
+            raw = _num(auto.get("subtree_capacity"))
+            root = auto.get("crush_root_id")
+            out[uid] = replace(
+                ds,
+                copies=Decimal(str(rate)).normalize() if rate > 0 else None,
+                raw_gib=Decimal(str(raw)) / BYTES_PER_GIB if raw > 0 else None,
+                free_group=f"ceph-root/{root}" if root is not None else None,
+            )
+        return out
 
     def _lists_guest_volumes(self, sid: str, everything: dict) -> bool:
         """the content list holds every guest volume: Datastore.Allocate on the storage, or
@@ -731,6 +866,8 @@ class ProxmoxInventory:
         datastores: dict[str, Datastore],
         volumes: dict[str, tuple[int, int | None]],
         configs: dict[str, dict | None] | None = None,
+        held: dict[str, int] | None = None,
+        replicas: dict[str, tuple[str, ...]] | None = None,
     ) -> Vm:
         kind = _text(row.get("type")) or "qemu"
         vmid = _text(row.get("vmid"))
@@ -752,16 +889,33 @@ class ProxmoxInventory:
         disk = committed = 0
         stores: set[str] = set()
         disks = _disks(kind, config)
+        held = held or {}
+        targets = (replicas or {}).get(vmid, ())
+        copied: set[str] = set()
         for storage, volid, size in disks:
             shared_uid, local_uid = _ds_uid(storage, node, True), _ds_uid(storage, node, False)
             ds_uid = shared_uid if shared_uid in datastores else local_uid
             listed = volumes.get(_vol_key(volid, node, ds_uid == shared_uid))
             full = size or (listed[0] if listed else 0)
             used = listed[1] if listed and listed[1] is not None else full
+            # the report knows what a thin or zfs disk holds, a content list doesn't say
+            used = held.get(_volume_key(ds_uid, volid), used)
             disk += full
             committed += min(used, full) if full else used
             if ds_uid in datastores:
                 stores.add(ds_uid)
+            if ds_uid != local_uid:
+                continue
+            # a replication job's copy on another node is this guest's space too
+            for target in targets:
+                there = _ds_uid(storage, target, False)
+                copy = held.get(_volume_key(there, volid))
+                if copy is None:
+                    continue
+                disk += full
+                committed += min(copy, full) if full else copy
+                stores.add(there)
+                copied.add(target)
         if not disks:
             # no config read, the cluster's own number is all there is
             disk = committed = _int(row.get("maxdisk"))
@@ -790,6 +944,7 @@ class ProxmoxInventory:
             created=_meta_ctime(config.get("meta")),
             cpu_limit=cpu_limit,
             cpu_unbounded=unbounded,
+            replicas=tuple(sorted(copied)),
         )
 
     def _call(

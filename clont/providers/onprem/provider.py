@@ -54,6 +54,9 @@ from clont.providers.onprem.vsphere import BROWSE_GRANT, VsphereInventory
 log = get_logger("clont.providers.onprem")
 
 PASS_TTL_SECONDS = 300
+# a proxmox node report is seconds of work on the node. a pass that only bills reuses one
+# this old, a thin disk's fill moves slowly. the waste pass always reads it fresh
+REPORT_MAX_AGE_SECONDS = 6 * 3600
 INVENTORY = "inventory"
 
 Session = VsphereInventory | ProxmoxInventory
@@ -86,6 +89,8 @@ class OnPremProvider:
         # a leftover on a storage that doesn't record one (rbd, zfs). lives as long as
         # the provider does: collectors are built fresh every cycle
         self.volume_seen: dict[str, datetime] = {}
+        # proxmox node -> (monotonic time, report), what the passes share
+        self._reports: dict[str, tuple[float, str]] = {}
         # past days off the rrd: a day once put back doesn't change, so once a day
         self._history: tuple[date, tuple[date, ...], Rebuilt] | None = None
         self._guests: list[tuple[str, Callable[[], GuestStorage]]] = []
@@ -337,6 +342,8 @@ class OnPremProvider:
                 verify_ssl=self._config.verify_ssl,
                 ca_bundle=self._config.ca_bundle,
                 tag_keys=self._config.tag_keys,
+                reports=self._reports,
+                report_max_age=REPORT_MAX_AGE_SECONDS,
             )
         if self._config.kind != "vsphere":
             raise ConfigError(f"unsupported on-prem inventory kind {self._config.kind!r}")

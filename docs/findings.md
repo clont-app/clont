@@ -264,7 +264,7 @@ guest deleted since is in nobody's line, its share stays in `headroom`.
 | `unaccounted-storage` | datastore space no vm claims — isos, orphaned vmdks, dead folders |
 | `unmounted-datastore` | an array no host in this vcenter mounts, likely unused. check no host outside it does first |
 | `orphan-vm` | vcenter lists it on no host, usually a failed migration |
-| `thin-overcommit` | a risk, not a saving: reports $0 and what the promises add up to |
+| `thin-overcommit` | a risk, not a saving: reports $0 and what the promises add up to. proxmox: the promises are every guest disk's size on the storage, or its used space plus each thin disk's unwritten part when that is more; ceph rbd says it is usable after its copies |
 | `subscription-mixed` | proxmox: nodes of one cluster on different subscription levels, or some on none. proxmox supports a cluster only on one level for every node; says what bringing the rest up costs a year at list. $0, a risk |
 | `subscription-lapsed` | proxmox: a node whose subscription is expired, invalid (pve's reason, e.g. a key for fewer sockets than the host has) or suspended: no enterprise updates, no support. $0 |
 | `subscription-renewal` | proxmox: an active subscription due within `subscription.renew_days` (30), with its list price, so the renewal is in the budget. $0 |
