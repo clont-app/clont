@@ -11,10 +11,12 @@ pdm passes most of a cluster's read api through under `/pve/remotes/<remote>/`, 
   and answers finished slots only: rows move one step on and the open one goes. the
   fields are renamed (`cpu-current`, `mem-used`, `net-in`), they get pve's names back
 - a guest's config, snapshots and pending changes take the node as a parameter, the
-  config `state=pending`, which is what pve answers by default
+  config `state=pending`, which is what pve answers by default. a snapshot's config too:
+  `active` is pve's `current=1`, and pve refuses that next to `snapshot`
 - a flag is a json `true` where pve says `1` (a storage's `active` and `shared`, a
   guest's `template`), they go back to numbers
-- the guest list is pdm's own, with no tags: a guest takes its config's
+- the guest list is pdm's own, a guest's tags a json list, and no tag field when it has
+  none. they go back to pve's `a;b`, an untagged guest takes its config's
 - not passed through: the storage config, a storage's volume list, the node report, the
   replication jobs, ceph pools, the running tasks, the permission check. so a thin disk
   bills its size, a shared storage has no backing id, and no leftover volume is judged.
@@ -97,6 +99,17 @@ def pve_flags(value: Any) -> Any:
     return value
 
 
+def pve_tags(rows: Any) -> Any:
+    """pdm's guest rows with pve's `a;b` for the list pdm gives as tags"""
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {**r, "tags": ";".join(str(t) for t in r["tags"])}
+        if isinstance(r, dict) and isinstance(r.get("tags"), list) else r
+        for r in rows
+    ]
+
+
 def pve_rows(rows: object, names: dict[str, str], now: float) -> list[dict]:
     """pdm's rrd rows the way pve hands them out: pve's field names, stamped with the end
     of their slot, finished slots only. under two rows there is no step to move by"""
@@ -169,6 +182,8 @@ class PdmRemote(ProxmoxInventory):
             raise NotThroughPdm(f"{path} isn't passed through pdm")
         where, query, names = found
         data = pve_flags(super()._call("GET", where, params=query))
+        if path == "/cluster/resources":
+            data = pve_tags(data)
         return data if names is None else pve_rows(data, names, self._clock())
 
     def _through(
@@ -197,7 +212,7 @@ class PdmRemote(ProxmoxInventory):
             return f"{base}/{kind}/{vmid}/{what}", query, None
         if found := _SNAPSHOT.match(path):
             node, kind, vmid, name = found.groups()
-            query = {"node": node, "snapshot": name, "state": "active"}
+            query = {"node": node, "snapshot": name, "state": "pending"}
             return f"{base}/{kind}/{vmid}/config", query, None
         return None
 

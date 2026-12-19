@@ -2,9 +2,9 @@
 
 `FakePdm` stands in front of the demo cluster and answers the way pdm 1.2 does, every
 shape checked against a live one: its own rrd (renamed fields, a row stamped with its
-slot's start, the open slot listed), its own guest list (no tags, flags as json bools),
-`state` required on a config, `node` a parameter, and no path for what it doesn't pass
-through. a pass through it must read the cluster its own api does, minus that
+slot's start, the open slot listed), its own guest list (tags a json list, flags json
+bools), `state` required on a config and `active` refused next to a snapshot, `node` a
+parameter, and no path for what it doesn't pass through. a pass through it must read the cluster its own api does, minus that
 """
 
 from __future__ import annotations
@@ -78,8 +78,9 @@ def _pdm_rrd(rows: list[dict], names: dict[str, str]) -> list[dict]:
 
 
 def _guest_row(row: dict, remote: str) -> dict:
-    # pdm's PveGuestResource: its own id, a float maxcpu, no tags
-    return {
+    # pdm's PveGuestResource: its own id, a float maxcpu, tags a sorted list, none if empty
+    tags = sorted(t for t in str(row.get("tags") or "").split(";") if t)
+    return {**({"tags": tags} if tags else {}),
         "cpu": row.get("cpu", 0.0), "disk": row.get("disk", 0),
         "id": f"remote/{remote}/guest/{row['vmid']}", "maxcpu": float(row.get("maxcpu", 0)),
         "maxdisk": row.get("maxdisk", 0), "maxmem": row.get("maxmem", 0),
@@ -150,6 +151,10 @@ class FakePdm(PdmRemote):
                     # pdm 1.2: "'state': parameter is missing and it is not optional"
                     return _MISSING
                 snap = query.get("snapshot")
+                if snap and query["state"] == "active":
+                    # pdm 1.2 asks pve for current=1: "cannot use 'snapshot' parameter with
+                    # 'current'"
+                    return _MISSING
                 return data.get(f"{base}/snapshot/{snap}/config" if snap else f"{base}/config",
                                 _MISSING)
             return data.get(f"{base}/{what}", _MISSING)
@@ -296,6 +301,18 @@ def test_no_leftover_is_judged_through_pdm_but_an_unused_disk_still_is(data):
     assert set(got.unlisted) == {ds for ds in want.unlisted} | set(want.listed)
     assert set(got.unlisted.values()) == {NOT_THROUGH_PDM}
     assert got.unused and got.unused == want.unused
+
+
+def test_a_snapshot_leaves_a_guest_s_unused_disk_seen_through_pdm(data):
+    # the lab's old-build: a snapshot and a detached disk on one guest. a snapshot config
+    # pdm refuses makes the guest blind, and its unused disk goes unsaid
+    both = json.loads(json.dumps(data))
+    both["/nodes/pve-a/qemu/110/config"]["unused0"] = "local-lvm:vm-110-disk-9"
+    want = _direct(both).site(browse=True).volumes
+    got = _via(both).site(browse=True).volumes
+    assert "qemu/110" in want.unused
+    assert got.unused == want.unused
+    assert "110" not in got.blind
 
 
 def test_a_snapshot_config_is_read_through_pdm(data):
