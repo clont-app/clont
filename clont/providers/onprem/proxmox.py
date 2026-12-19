@@ -45,6 +45,7 @@ from clont.providers.onprem.inventory import (
     Volume,
     owner_tags,
 )
+from clont.providers.onprem.history import Rebuilt, Slots, rebuild
 from clont.providers.onprem.metrics import CPU_PCT, RAM_PCT, Samples, usage_rows
 
 log = get_logger("clont.providers.onprem.proxmox")
@@ -72,6 +73,8 @@ MIN_HISTORY_SECONDS = 2 * 86400
 # rrd fractions -> metrics' hundredths of a percent
 HUNDREDTHS = 10000
 RUNNING = "running"
+# the longest series with a slot a day or finer on both rrd formats
+_MONTH = {"timeframe": "month", "cf": "AVERAGE"}
 
 
 class NoPermission(Exception):  # noqa: N818 - preflight matches vsphere's fault name
@@ -271,6 +274,25 @@ class ProxmoxInventory:
     def get(self, path: str, /, **params: object) -> Any:
         # positional-only: some pve calls take a `path` field of their own
         return self._call("GET", path, params=params)
+
+    def history(self, site: SiteInventory, days: list[date]) -> Rebuilt:
+        """`days` put back off each node's and guest's month rrd (30 days on pve 9, 35 on
+        8). one read per node and guest, the same reads the ui's graphs make"""
+        self._require()
+        online = {h.name for p in site.pools for h in p.hosts if h.powered_on}
+        nodes: dict[str, Slots | None] = {}
+        for name in sorted({h.name for p in site.pools for h in p.hosts}):
+            found = self._try(f"/nodes/{name}/rrddata", **_MONTH) if name in online else None
+            nodes[name] = Slots.of(found) if isinstance(found, list) else None
+        guests: dict[str, Slots | None] = {}
+        for vm in site.vms():
+            if vm.host not in online:
+                guests[vm.uid] = None
+                continue
+            kind, vmid = vm.uid.split("/", 1)
+            found = self._try(f"/nodes/{vm.host}/{kind}/{vmid}/rrddata", **_MONTH)
+            guests[vm.uid] = Slots.of(found) if isinstance(found, list) else None
+        return rebuild(site, nodes, guests, days)
 
     def _try(self, path: str, /, **params: object) -> Any:
         # one node or guest failing is not the pass, a missing privilege still is

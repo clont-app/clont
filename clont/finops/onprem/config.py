@@ -157,6 +157,9 @@ class InventoryConfig(_Model):
     # proxmox storages a cluster clont doesn't read also reaches: what no guest here points
     # at there may be that cluster's, so they get no leftover verdict
     shared_storages: list[str] = Field(default_factory=list)
+    # proxmox: the cost window's past days put back off each guest's rrd, so the first
+    # run has a month to date. false prices the pass's own day only, as vsphere does
+    backfill: bool = True
 
     @model_validator(mode="before")
     @classmethod

@@ -31,6 +31,10 @@
 - proxmox first run with no yaml: `CLONT_PVE_HOST` / `_USER` / `_PASSWORD` (a
   PVEAuditor token), priced off a default per-node card with no licence line. sets
   next to `CLONT_VSPHERE_*`, both make a site. `host:port` works for either
+- proxmox day-one statement: the spend window's past days are priced off each node's
+  and guest's month rrd (`source: rrd`), so month to date, the forecast, spikes and
+  budgets have a month of days on the first run, not one. stopped, made-since and
+  resized guests show on the days they were; `inventory.backfill: false` turns it off
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
   subscriptions show up in the report

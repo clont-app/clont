@@ -102,7 +102,10 @@ with the rest. it only gives up if *no* account authenticates.
   see [setup-onprem.md](setup-onprem.md#proxmox-ve-instead-of-vcenter)) and `cns_clusters`
   (cns container cluster id -> `kubernetes:` cluster name, required for
   `cns-leftover`: map an id only if no other cluster runs with it, clont can't
-  tell two clusters with one csi `cluster-id` apart). every other `onprem:` site
+  tell two clusters with one csi `cluster-id` apart), `backfill` (proxmox only,
+  default `true` — the spend window's past days are put back off each node's and
+  guest's month rrd, so the first run has a month to date; `false` prices the pass's
+  own day only). every other `onprem:` site
   is read as a peer, so a datastore two vcenters (or a vcenter and a standalone
   esxi host) share keeps both sides' files live in datastore gc. a site with no
   `inventory` (or one that didn't come up) is a peer clont can't read, so gc

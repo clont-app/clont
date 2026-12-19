@@ -34,7 +34,7 @@ measurement is not zero usage.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from clont.core.errors import ConfigError
@@ -87,6 +87,45 @@ class OnPremCostCollector:
             raise ConfigError(f"no pool could be priced: {', '.join(failed)}")
         self._log_leftovers(site)
         self._log_cpu_rule(site)
+        return records + self._past(period)
+
+    def _past(self, period: Period) -> list[CostRecord]:
+        """the window's days before the pass, off the rrd where the site keeps one"""
+        history = getattr(self._provider, "history", None)
+        days = [period.start + timedelta(days=i) for i in range((period.end - period.start).days)]
+        built = history(days) if history is not None and days else None
+        if built is None:
+            return []
+        records: list[CostRecord] = []
+        for day, site in sorted(built.days.items()):
+            for pool in site.pools:
+                try:
+                    records.extend(self._pool_records(pool, day, site.usage, source="rrd"))
+                except ConfigError as exc:
+                    log.debug("%s: pool %s on %s not priced: %s", self._provider.alias,
+                              pool.key, day, exc)
+        if built.days:
+            log.info(
+                "%s: %d past day(s) priced off the rrd, %s to %s",
+                self._provider.alias,
+                len(built.days),
+                min(built.days),
+                max(built.days),
+            )
+        if built.unreached:
+            log.info(
+                "%s: %d day(s) before the rrd reaches have no spend: %s to %s",
+                self._provider.alias,
+                len(built.unreached),
+                min(built.unreached),
+                max(built.unreached),
+            )
+        if built.unread:
+            log.info(
+                "%s: no rrd for %s, priced on every past day as they are now",
+                self._provider.alias,
+                ", ".join(built.unread[:5]) + (" ..." if len(built.unread) > 5 else ""),
+            )
         return records
 
     def recommendations(self, period: Period) -> list[Recommendation]:
@@ -94,7 +133,11 @@ class OnPremCostCollector:
         return []
 
     def _pool_records(
-        self, pool: Pool, day: date, usage: dict[str, Usage] | None = None
+        self,
+        pool: Pool,
+        day: date,
+        usage: dict[str, Usage] | None = None,
+        source: str | None = None,
     ) -> list[CostRecord]:
         own = self._provider.site.card_for(pool.key, pool.name)
         prices = self._prices()
@@ -103,6 +146,9 @@ class OnPremCostCollector:
         result = allocate(pool.allocation_payload(card, measured))
         when = Period(start=day, end=day)
         shared = {"cluster": pool.key, "pool_kind": pool.kind}
+        if source:
+            # a past day put back, not seen by a pass
+            shared["source"] = source
         labels = pool.labels()
 
         records = [

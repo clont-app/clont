@@ -245,6 +245,14 @@ whole cluster whether it's full or not, and without that line the site total
 would come out under the real bill. a vm is billed what it **reserved** and for
 the disk it **occupies**, never the thin promise.
 
+a pass sees the site as it is now, so on vsphere the spend window has one day in it.
+proxmox keeps a month of rrd per node and guest, so there the window's earlier days
+are put back off it (records with `source: rrd`): a guest made since is left out of
+the days before it, one shut down is billed its disk only from the day it mostly ran
+no more, a qemu guest has the cpu and ram it had that day. the card, the disks and an
+lxc's cpu rule are today's, a day before the rrd reaches has no spend at all, and a
+guest deleted since is in nobody's line, its share stays in `headroom`.
+
 | finding | what it is |
 |---|---|
 | `stopped-vm` | powered off, still holding its disk blocks |

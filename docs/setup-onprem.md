@@ -364,6 +364,9 @@ onprem:
   storages that can't hold guest disks (iso/backup only) aren't counted.
 - usage comes from each guest's rrd (week or month series), so idle/rightsize
   work. snapshots are found, but proxmox doesn't say their size.
+- the first run already has a month to date: the spend window's past days are put
+  back off the same rrd (who existed, what ran, at what size), one read per node and
+  guest a day. `inventory.backfill: false` turns it off.
 - an lxc is billed on its `cores`. one with only a `cpulimit` is billed on that
   fraction (1.5 cores). one with neither may use every core of its node and holds
   none, so it is billed on its p95 cores once measured, and on ram and disk only

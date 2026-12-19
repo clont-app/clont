@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from clont.core.errors import ConfigError
@@ -45,6 +45,7 @@ from clont.core.logging import get_logger
 from clont.core.models import Cloud
 from clont.finops.guests import GuestStorage
 from clont.finops.onprem.config import InventoryConfig, OnPremSite
+from clont.providers.onprem.history import Rebuilt
 from clont.providers.onprem.inventory import SiteInventory
 from clont.providers.onprem.proxmox import ROLE as PROXMOX_ROLE
 from clont.providers.onprem.proxmox import ProxmoxInventory
@@ -85,6 +86,8 @@ class OnPremProvider:
         # a leftover on a storage that doesn't record one (rbd, zfs). lives as long as
         # the provider does: collectors are built fresh every cycle
         self.volume_seen: dict[str, datetime] = {}
+        # past days off the rrd: a day once put back doesn't change, so once a day
+        self._history: tuple[date, tuple[date, ...], Rebuilt] | None = None
         self._guests: list[tuple[str, Callable[[], GuestStorage]]] = []
         # the other sites clont reads, a vcenter sharing an array with this one
         self._peers: list[tuple[str, Callable[[], SiteInventory]]] = []
@@ -163,6 +166,26 @@ class OnPremProvider:
         self._browsed = (now, site)
         self._last = (now, site)
         return site
+
+    def history(self, days: list[date]) -> Rebuilt | None:
+        """`days` before the pass, rebuilt off proxmox's rrd so the first run already has
+        a month to date. none on vsphere, with `inventory.backfill: false`, or when the
+        read failed: then the pass's own day is all the spend there is"""
+        if self._config.kind != "proxmox" or not self._config.backfill or not days:
+            return None
+        today = datetime.now(UTC).date()
+        wanted = tuple(sorted(days))
+        if self._history is not None and self._history[:2] == (today, wanted):
+            return self._history[2]
+        site = self.inventory()
+        try:
+            with self._session() as session:
+                built = session.history(site, list(wanted))
+        except Exception as exc:  # noqa: BLE001 - the past is extra, the pass still bills
+            log.warning("%s: past days not read off the rrd: %s", self.alias, exc)
+            return None
+        self._history = (today, wanted, built)
+        return built
 
     def peer_inventory(self) -> SiteInventory:
         """our vms with their device backings, for another site's gc. the browsed pass

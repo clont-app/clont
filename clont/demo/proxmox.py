@@ -24,8 +24,9 @@ GIB = 1024**3
 ALIAS = "proxmox-demo"
 CLUSTER = "pve-demo"
 TOKEN = "clont@pve!ro"
-RRD_STEP = 10800  # what the month timeframe answers, a slot every 3 hours
-RRD_DAYS = 15
+RRD_STEP = 1800  # pve 9's month series: a slot every 30 minutes, 30 days of them
+RRD_DAYS = 30
+SLOTS_A_DAY = 86400 // RRD_STEP
 
 CARD = {
     "hardware_capex": 210000,
@@ -60,11 +61,14 @@ class _Guest:
         tags: str = "",
         unused: tuple[str, int] | None = None,     # storage, gib: detached, kept as unused0
         snapshot: tuple[str, int] | None = None,   # name, age days
+        made: int | None = None,                   # days ago, none = before the rrd
+        stopped: int | None = None,                # days ago it was shut down
     ) -> None:
         self.vmid, self.name, self.node, self.kind = vmid, name, node, kind
         self.cores, self.cpulimit, self.ram_gib = cores, cpulimit, ram_gib
         self.disks, self.on, self.template, self.usage = disks, on, template, usage
         self.tags, self.unused, self.snapshot = tags, unused, snapshot
+        self.made, self.stopped = made, stopped
 
 
 GUESTS = [
@@ -77,9 +81,9 @@ GUESTS = [
     _Guest(120, "reporting-01", "pve-b", cores=8, ram_gib=64, disks=(("ceph", 250),),
            usage=(0.015, 0.07), tags="team-data;env-prod"),
     _Guest(130, "build-01", "pve-c", cores=16, ram_gib=64, disks=(("local-lvm", 200),),
-           usage=(0.12, 0.24), tags="team-ci;env-dev"),
+           usage=(0.12, 0.24), tags="team-ci;env-dev", made=9),
     _Guest(140, "erp-legacy", "pve-c", cores=4, ram_gib=16, disks=(("local-lvm", 600),),
-           on=False, tags="team-finance"),
+           on=False, usage=(0.2, 0.5), tags="team-finance", stopped=25),
     _Guest(9000, "tmpl-debian-13", "pve-a", cores=2, ram_gib=2,
            disks=(("local-lvm", 20),), on=False, template=True),
     _Guest(200, "ct-dns", "pve-b", kind="lxc", cores=1, ram_gib=1,
@@ -140,26 +144,51 @@ def _config(guest: _Guest, now: float) -> dict:
     return out
 
 
-def _rrd(guest: _Guest, maxcpu: int, now: float) -> list[dict]:
+def _rrd(guest: _Guest, maxcpu: float, now: float) -> list[dict]:
+    """what pvestatd wrote: sizes every slot, cpu and mem only while it ran"""
     cpu, ram = guest.usage or (0, 0)
     # the fraction is of `maxcpu`: its cores, or every node thread for an lxc with no limit
     cores = guest.cores or guest.cpulimit or maxcpu
     rng = random.Random(guest.vmid)
-    rows = []
+    rows: list[dict] = []
     start = int(now) - RRD_DAYS * 86400
-    for i in range(RRD_DAYS * 86400 // RRD_STEP):
-        day = 0.75 + 0.25 * math.sin(i * 2 * math.pi / 8)  # a busy day and a quiet night
-        share = min(1.0, cpu * day * rng.uniform(0.9, 1.1))
-        rows.append({
-            "time": start + i * RRD_STEP,
-            "cpu": share * cores / maxcpu,
-            "maxcpu": maxcpu,
-            "mem": int(guest.ram_gib * GIB * min(1.0, ram * rng.uniform(0.95, 1.05))),
-            "maxmem": int(guest.ram_gib * GIB),
-            "netin": rng.uniform(1e4, 1e6),
-            "netout": rng.uniform(1e4, 1e6),
-        })
+    made = now - guest.made * 86400 if guest.made else None
+    halt = now - guest.stopped * 86400 if guest.stopped else None
+    boot = guest.disks[0][1] * GIB if guest.disks else 0
+    for i in range(RRD_DAYS * SLOTS_A_DAY):
+        t = start + i * RRD_STEP
+        if made is not None and t < made:
+            rows.append({"time": t})
+            continue
+        row: dict[str, Any] = {"time": t, "maxcpu": maxcpu, "maxmem": int(guest.ram_gib * GIB),
+                               "maxdisk": boot, "disk": 0}
+        running = not guest.template and (guest.on or (halt is not None and t < halt))
+        if running:
+            # a busy day and a quiet night
+            day = 0.75 + 0.25 * math.sin(i * 2 * math.pi / SLOTS_A_DAY)
+            share = min(1.0, cpu * day * rng.uniform(0.9, 1.1))
+            row.update(
+                cpu=share * cores / maxcpu,
+                mem=int(guest.ram_gib * GIB * min(1.0, ram * rng.uniform(0.95, 1.05))),
+                netin=rng.uniform(1e4, 1e6),
+                netout=rng.uniform(1e4, 1e6),
+                diskread=rng.uniform(1e3, 1e5),
+                diskwrite=rng.uniform(1e3, 1e5),
+            )
+        rows.append(row)
     rows.append({"time": int(now)})  # the slot being filled, no data yet
+    return rows
+
+
+def _node_rrd(threads: int, ram_gib: int, now: float) -> list[dict]:
+    start = int(now) - RRD_DAYS * 86400
+    rows: list[dict] = [
+        {"time": start + i * RRD_STEP, "maxcpu": threads, "cpu": 0.2,
+         "memtotal": ram_gib * GIB, "memused": 90 * GIB, "loadavg": 6.5,
+         "netin": 2.5e6, "netout": 2.1e6, "roottotal": 96 * GIB, "rootused": 31 * GIB}
+        for i in range(RRD_DAYS * SLOTS_A_DAY)
+    ]
+    rows.append({"time": int(now)})
     return rows
 
 
@@ -268,6 +297,7 @@ def api(now: float | None = None) -> dict[str, Any]:
             "uptime": 40 * 86400,
         }
         data[f"/nodes/{name}/subscription"] = _subscription(i, sockets, sub, today)
+        data[f"/nodes/{name}/rrddata"] = _node_rrd(threads, ram, now)
         data[f"/nodes/{name}/storage"] = [
             _storage("local", "dir", "iso,vztmpl,backup", 96, 31),
             _storage("local-lvm", "lvmthin", "images,rootdir", LOCAL_LVM_GIB,
@@ -310,8 +340,7 @@ def api(now: float | None = None) -> dict[str, Any]:
         config = _config(guest, now)
         data[f"{base}/config"] = config
         data[f"{base}/pending"] = [{"key": k, "value": v} for k, v in config.items()]
-        if guest.on:
-            data[f"{base}/rrddata"] = _rrd(guest, maxcpu, now)
+        data[f"{base}/rrddata"] = _rrd(guest, maxcpu, now)
         if guest.snapshot:
             snap, age = guest.snapshot
             taken = int(now) - age * 86400

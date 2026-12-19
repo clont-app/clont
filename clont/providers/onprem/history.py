@@ -1,0 +1,131 @@
+"""past days off proxmox's rrd: which nodes and guests there were, what ran, how big.
+
+pvestatd writes a slot for every guest each interval, running or not: a stopped guest's
+slot holds its max sizes and no cpu. a node's slot is there while the node is up. so a
+past day is today's pool with each member set the way most of that day's slots show it,
+and the members left out that the rrd had not met yet.
+
+the rrd keeps a guest's boot disk and its cpu count, never its other disks or what bounds
+an lxc, so disks, an lxc's cpu rule, tags and the card are today's. a guest deleted since
+is in no list any more and is not in a past day either, its share stays in headroom
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from clont.providers.onprem.inventory import (
+    BYTES_PER_GIB,
+    Host,
+    Pool,
+    SiteInventory,
+    Vm,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Slots:
+    """one node's or guest's rrd, the slots that carry data, by utc day"""
+
+    first: date | None = None
+    days: dict[date, tuple[dict, ...]] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, rows: object) -> Slots:
+        by_day: dict[date, list[dict]] = {}
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict) or not isinstance(row.get("time"), int | float):
+                continue
+            # the slot being filled, or one from before the guest existed, is time alone
+            if len(row) < 2 or row.get("maxcpu") is None:
+                continue
+            day = datetime.fromtimestamp(row["time"], UTC).date()
+            by_day.setdefault(day, []).append(row)
+        days = {d: tuple(sorted(r, key=lambda x: x["time"])) for d, r in by_day.items()}
+        return cls(first=min(days) if days else None, days=days)
+
+
+@dataclass(slots=True)
+class Rebuilt:
+    """the days put back, and what could not be"""
+
+    days: dict[date, SiteInventory] = field(default_factory=dict)
+    # before any node's rrd reaches: no record, not a guess
+    unreached: list[date] = field(default_factory=list)
+    # guests whose rrd didn't come back: priced as they are today on every day
+    unread: list[str] = field(default_factory=list)
+
+
+def rebuild(
+    site: SiteInventory,
+    nodes: dict[str, Slots | None],
+    guests: dict[str, Slots | None],
+    days: list[date],
+) -> Rebuilt:
+    """each of `days` as a site, off the rrd slots. `None` is an rrd that wasn't read"""
+    out = Rebuilt(unread=sorted(vm.name for vm in site.vms() if guests.get(vm.uid) is None))
+    for day in sorted(days):
+        if not any(s is not None and day in s.days for s in nodes.values()):
+            out.unreached.append(day)
+            continue
+        pools = tuple(p for p in (_pool(p, nodes, guests, day) for p in site.pools) if p)
+        if not pools:
+            out.unreached.append(day)
+            continue
+        ran = {vm.uid for pool in pools for vm in pool.vms if vm.running}
+        built = SiteInventory(pools=pools, datastores=site.datastores)
+        # the trailing window's measurement, for the guests that ran that day
+        built.usage.update({uid: row for uid, row in site.usage.items() if uid in ran})
+        out.days[day] = built
+    return out
+
+
+def _pool(
+    pool: Pool, nodes: dict[str, Slots | None], guests: dict[str, Slots | None], day: date
+) -> Pool | None:
+    hosts = tuple(h for h in (_host(h, nodes.get(h.name), day) for h in pool.hosts) if h)
+    if not hosts:
+        return None
+    # a node reports every slot it is up, so the day's length in slots is the longest
+    # node's: a guest made at 23:00 has two slots, both running, and did not run that day
+    length = max((len(s.days.get(day, ())) for s in map(nodes.get, (h.name for h in hosts))
+                  if s is not None), default=0)
+    vms = tuple(v for v in (_vm(v, guests.get(v.uid), day, length) for v in pool.vms) if v)
+    return replace(pool, hosts=hosts, vms=vms)
+
+
+def _host(host: Host, slots: Slots | None, day: date) -> Host | None:
+    if slots is None:
+        # not read (the node is down now): as today
+        return host
+    if slots.first is None or day < slots.first:
+        # not in the cluster yet
+        return None
+    return replace(host, powered_on=day in slots.days)
+
+
+def _vm(vm: Vm, slots: Slots | None, day: date, length: int = 0) -> Vm | None:
+    if slots is None:
+        return vm
+    if slots.first is None or day < slots.first:
+        # made after that day
+        return None
+    rows = slots.days.get(day)
+    if not rows:
+        # it was there before and the rrd has nothing that day: its node was down
+        return replace(vm, powered_on=False)
+    ran = sum(1 for r in rows if r.get("cpu") is not None)
+    last = rows[-1]
+    changes: dict[str, object] = {
+        # the state most of the day was in, a guest up for an hour was not up that day
+        "powered_on": not vm.template and 2 * ran >= max(len(rows), length),
+    }
+    ram = last.get("maxmem")
+    if isinstance(ram, int | float) and ram > 0:
+        changes["ram_gib"] = Decimal(str(ram)) / BYTES_PER_GIB
+    cpus = last.get("maxcpu")
+    if vm.uid.startswith("qemu/") and isinstance(cpus, int | float) and cpus >= 1:
+        changes["vcpu"] = int(cpus)
+    return replace(vm, **changes)
