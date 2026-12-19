@@ -363,7 +363,11 @@ onprem:
 - a shared storage (ceph, nfs) is one datastore, `local-lvm` is one per node.
   storages that can't hold guest disks (iso/backup only) aren't counted.
 - usage comes from each guest's rrd (week or month series), so idle/rightsize
-  work. snapshots are found, but proxmox doesn't say their size.
+  work.
+- snapshots are sized where the storage says: a ram state's volume (lvm, zfs) and a
+  disk's snapshots on a sparse zfs pool or a container subvol (`zfs list` used minus
+  refer, off the node report). lvm-thin, ceph rbd and qcow2 don't say, so the
+  `old-vm-snapshot` finding names them and prices nothing there.
 - the first run already has a month to date: the spend window's past days are put
   back off the same rrd (who existed, what ran, at what size), one read per node and
   guest a day. `inventory.backfill: false` turns it off.

@@ -35,6 +35,11 @@
   and guest's month rrd (`source: rrd`), so month to date, the forecast, spikes and
   budgets have a month of days on the first run, not one. stopped, made-since and
   resized guests show on the days they were; `inventory.backfill: false` turns it off
+- proxmox snapshots: count and age as before, plus which ones kept the guest's ram and
+  how big that volume is. a disk's snapshot space is read on a sparse zfs pool or a
+  subvol (used minus refer); lvm-thin, rbd and qcow2 are named instead of priced. the
+  finding speaks pve (snapshots tab, `qm` / `pct delsnapshot`), keeps its price next
+  to a stopped-vm line, and those GiB come off `unaccounted-storage`
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
   subscriptions show up in the report

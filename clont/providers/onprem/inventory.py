@@ -137,6 +137,12 @@ class Snapshot:
     created: datetime | None
     size_gib: Decimal = Decimal(0)
     quiesced: bool = False
+    # proxmox: it saved the guest's ram too, in a volume of its own
+    ram_state: bool = False
+    # what that volume holds, none when its storage doesn't say
+    state_gib: Decimal | None = None
+    # the storage it is on, `local-lvm`
+    state_storage: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,10 +206,23 @@ class Vm:
     # holds none of them, so it is billed on its p95 cores, or ram and disk only while
     # nothing measured it
     cpu_unbounded: bool = False
+    # proxmox: what the disks' snapshots hold where the storage says, a sparse zfs zvol
+    # or a subvol (used minus refer). none when no snapshotted disk is on one
+    snapshot_disk_gib: Decimal | None = None
+    # the storages of snapshotted disks that don't say: lvm-thin, rbd, qcow2, a zfs zvol
+    # with a reservation, a linked clone or a replicated disk
+    snapshot_unsized: tuple[str, ...] = ()
 
     @property
     def running(self) -> bool:
         return self.powered_on and not self.template
+
+    @property
+    def snapshot_gib(self) -> Decimal:
+        """proxmox: what its snapshots are known to hold beyond its disks, ram states
+        included. none of it is in `committed_gib`"""
+        states = sum((s.state_gib or Decimal(0) for s in self.snapshots), Decimal(0))
+        return states + (self.snapshot_disk_gib or Decimal(0))
 
     @property
     def cpus(self) -> Decimal:
@@ -381,6 +400,9 @@ class Volume:
     size_gib: Decimal
     # none when the storage didn't say. an unknown age is never old enough to be a leftover
     created: datetime | None = None
+    # false when `size_gib` is only what it may hold: an inactive thin volume prints no
+    # data%, so its size is the whole lv
+    exact: bool = True
 
 
 @dataclass(frozen=True, slots=True)

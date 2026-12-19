@@ -61,6 +61,7 @@ class _Guest:
         tags: str = "",
         unused: tuple[str, int] | None = None,     # storage, gib: detached, kept as unused0
         snapshot: tuple[str, int] | None = None,   # name, age days
+        vmstate: float | None = None,              # data% of its ram state lv on local-lvm
         made: int | None = None,                   # days ago, none = before the rrd
         stopped: int | None = None,                # days ago it was shut down
     ) -> None:
@@ -68,6 +69,7 @@ class _Guest:
         self.cores, self.cpulimit, self.ram_gib = cores, cpulimit, ram_gib
         self.disks, self.on, self.template, self.usage = disks, on, template, usage
         self.tags, self.unused, self.snapshot = tags, unused, snapshot
+        self.vmstate = vmstate
         self.made, self.stopped = made, stopped
 
 
@@ -77,7 +79,8 @@ GUESTS = [
     _Guest(101, "web-02", "pve-b", cores=8, ram_gib=16, disks=(("ceph", 80),),
            usage=(0.31, 0.55), tags="team-web;env-prod", unused=("local-lvm", 120)),
     _Guest(110, "db-01", "pve-a", cores=16, ram_gib=128, disks=(("ceph", 900),),
-           usage=(0.68, 0.86), tags="team-data;env-prod", snapshot=("before-upgrade", 64)),
+           usage=(0.68, 0.86), tags="team-data;env-prod", snapshot=("before-upgrade", 64),
+           vmstate=43.0),
     _Guest(120, "reporting-01", "pve-b", cores=8, ram_gib=64, disks=(("ceph", 250),),
            usage=(0.015, 0.07), tags="team-data;env-prod"),
     _Guest(130, "build-01", "pve-c", cores=16, ram_gib=64, disks=(("local-lvm", 200),),
@@ -223,6 +226,10 @@ def _report(node: str) -> str:
         if guest.unused and guest.unused[0] == "local-lvm":
             lvs.append(_lv(f"vm-{guest.vmid}-disk-{len(guest.disks)}", guest.unused[1],
                            active=False))
+        if guest.snapshot and guest.vmstate is not None:
+            # pve sizes a ram state at twice the ram plus 500 MiB, thin holds what was written
+            lvs.append(_lv(f"vm-{guest.vmid}-state-{guest.snapshot[0]}", _state_gib(guest),
+                           active=True, data=guest.vmstate))
     for name, (where, gib) in LEFTOVERS.items():
         if where == node:
             lvs.append(_lv(name, gib, active=False))
@@ -234,13 +241,19 @@ def _report(node: str) -> str:
     ])
 
 
-def _local_used(node: str) -> int:
-    gib = sum(g for name, (where, g) in LEFTOVERS.items() if where == node)
+def _state_gib(guest: _Guest) -> float:
+    return guest.ram_gib * 2 + 0.5
+
+
+def _local_used(node: str) -> float:
+    gib: float = sum(g for name, (where, g) in LEFTOVERS.items() if where == node)
     for guest in GUESTS:
         if guest.node == node:
             gib += sum(g for s, g in guest.disks if s == "local-lvm")
             if guest.unused and guest.unused[0] == "local-lvm":
                 gib += guest.unused[1]
+            if guest.snapshot and guest.vmstate is not None:
+                gib += _state_gib(guest) * guest.vmstate / 100
     return gib
 
 
@@ -346,13 +359,17 @@ def api(now: float | None = None) -> dict[str, Any]:
             taken = int(now) - age * 86400
             data[f"{base}/snapshot"] = [
                 {"name": snap, "snaptime": taken, "description": "before the 17 upgrade",
-                 "vmstate": 0},
+                 "vmstate": int(guest.vmstate is not None)},
                 {"name": "current", "parent": snap, "running": 1,
                  "description": "You are here!", "digest": config["digest"]},
             ]
             data[f"{base}/snapshot/{snap}/config"] = {
                 k: v for k, v in config.items() if k not in ("parent", "digest")
             } | {"snaptime": taken}
+            if guest.vmstate is not None:
+                data[f"{base}/snapshot/{snap}/config"]["vmstate"] = (
+                    f"local-lvm:vm-{guest.vmid}-state-{snap}"
+                )
     data["/cluster/resources"] = resources
 
     # PVEAuditor on / with propagate: the same audit privileges on every path asked

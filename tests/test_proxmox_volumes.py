@@ -218,28 +218,30 @@ THIN = {"type": "lvmthin", "vgname": "pve", "thinpool": "data"}
 
 def test_the_lab_report_names_every_thin_volume_with_what_it_holds():
     assert _report_volumes(LAB_PVE_1, THIN) == [
-        ("vm-100-disk-0", 0), ("vm-190-disk-0", 0), ("vm-200-disk-0", int(4 * GIB * 0.1638)),
+        ("vm-100-disk-0", 0, True), ("vm-190-disk-0", 0, True),
+        ("vm-200-disk-0", int(4 * GIB * 0.1638), True),
     ]
-    # a thin snapshot is the guest's, an inactive volume prints no data%: its size
-    assert _report_volumes(LAB_PVE_2, THIN) == [("vm-101-disk-0", 16 * GIB)]
+    # a thin snapshot is the guest's, an inactive volume prints no data%: its size, and
+    # that it is only what it may hold
+    assert _report_volumes(LAB_PVE_2, THIN) == [("vm-101-disk-0", 16 * GIB, False)]
 
 
 def test_the_lab_report_names_zfs_children_of_the_pool_only():
     assert _report_volumes(LAB_PVE_2, {"type": "zfspool", "pool": "tank"}) == [
-        ("subvol-187-disk-1", 96 * 1024), ("vm-187-disk-0", 56 * 1024),
+        ("subvol-187-disk-1", 96 * 1024, True), ("vm-187-disk-0", 56 * 1024, True),
     ]
     assert _report_volumes(LAB_PVE_1, {"type": "zfspool", "pool": "tank"}) == []
     # a pool under a parent dataset
     nested = "# zfs list\nNAME USED AVAIL REFER MOUNTPOINT\nrpool/data/vm-5-disk-0 2G 9G 2G -\n"
     assert _report_volumes(nested, {"type": "zfspool", "pool": "rpool/data"}) == [
-        ("vm-5-disk-0", 2 * GIB),
+        ("vm-5-disk-0", 2 * GIB, True),
     ]
 
 
 def test_a_linked_clone_prints_its_base_as_origin():
     line = "  vm-181-disk-0 pve Vwi-a-tz-- 4.00g data base-180-disk-0 25.00"
     assert _report_volumes(f"# lvs\n{LVS_HEAD}\n{line}\n", THIN) == [
-        ("vm-181-disk-0", GIB),
+        ("vm-181-disk-0", GIB, True),
     ]
 
 
@@ -252,7 +254,7 @@ def test_thick_lvm_takes_plain_volumes_of_its_group():
   vm-302-disk-0 san Vwi-a-tz-- 1.00g data
   vm-303-disk-0 other -wi-a----- 1.00g
 """
-    assert [name for name, _ in _report_volumes(text, {"type": "lvm", "vgname": "san"})] == [
+    assert [name for name, *_ in _report_volumes(text, {"type": "lvm", "vgname": "san"})] == [
         "vm-300-disk-0", "vm-301-disk-0.qcow2",
     ]
 

@@ -32,7 +32,11 @@ What the snapshot alone proves:
   the pool's storage rate on the size of its deltas, approximate because `layoutEx` sizes
   are what the files hold now. the advice is the snapshot manager, never the delta files:
   removing those by hand breaks the chain. a powered-off vm's or a template's committed
-  already holds its deltas, so there the snapshot line is $0 and the disk line has the money
+  already holds its deltas, so there the snapshot line is $0 and the disk line has the money.
+  on proxmox it is priced on what the storage says a snapshot holds: its ram state's
+  volume, and a sparse zfs disk's used minus refer. that space is in no committed, so it
+  keeps its price next to a stopped-vm line, and it comes off `unaccounted-storage`.
+  lvm-thin, rbd and qcow2 don't say, so the summary names them and prices nothing there
 * **consolidation needed** is vcenter saying a delete left deltas behind. a risk, $0
 * **an orphaned vmdk / an unregistered vm** is the file list behind the storage gap, when
   the role has `Datastore.Browse` (`gc.py`). priced at the datastore's pool storage rate,
@@ -140,6 +144,9 @@ class Finding:
     uid: str = ""
     # the guest it belongs to when `uid` is not one (a volume), for its owner and place
     vm: str = ""
+    # its gib are in no vm's committed (a proxmox snapshot), so a whole-disk finding of
+    # the same vm doesn't already price them
+    uncommitted: bool = False
 
 
 @register("finops", Cloud.ONPREM, _SERVICE)
@@ -154,6 +161,8 @@ class OnPremWasteCollector:
     def __init__(self, provider: OnPremProvider, tuning: FinOpsTuning | None = None) -> None:
         self._provider = provider
         self._tuning = tuning or FinOpsTuning()
+        inventory = getattr(getattr(provider, "site", None), "inventory", None)
+        self._hypervisor = str(getattr(inventory, "kind", None) or "vsphere")
 
     def collect(self, period: Period) -> list[CostRecord]:
         return []
@@ -200,6 +209,7 @@ class OnPremWasteCollector:
                     self._tuning,
                     now,
                     pool.labels(),
+                    hypervisor=self._hypervisor,
                 )
             )
             findings.extend(
@@ -230,6 +240,7 @@ class OnPremWasteCollector:
                     cns_clusters=self._cns_clusters(),
                     peers=peers,
                     leftovers=verdict,
+                    hypervisor=self._hypervisor,
                 )
             )
         places = _places(site)
@@ -348,7 +359,8 @@ def _count_once(findings: list[Finding]) -> list[Finding]:
     for f in findings:
         # an unused disk is in its guest's committed too, so the same rule holds
         owner = f.vm if f.kind == volumes.UNUSED_DISK else f.uid
-        if f.kind in (OLD_SNAPSHOT, volumes.UNUSED_DISK) and owner in whole and f.monthly > 0:
+        held = f.kind in (OLD_SNAPSHOT, volumes.UNUSED_DISK) and not f.uncommitted
+        if held and owner in whole and f.monthly > 0:
             f = replace(
                 f,
                 monthly=Decimal(0),
@@ -537,6 +549,7 @@ def site_findings(
     cns_clusters: dict[str, str] | None = None,
     peers: Iterable[gc.Peer] = (),
     leftovers: volumes.Verdict | None = None,
+    hypervisor: str = "vsphere",
 ) -> list[Finding]:
     """The leftovers that belong to no pool, priced at the site's mean storage rate.
 
@@ -548,7 +561,9 @@ def site_findings(
     floor = Decimal(str(tuning.onprem_min_savings_usd))
     now = now or datetime.now(UTC)
     guests = list(guests)
-    out: list[Finding] = snapshot_findings(site.orphan_vms, _SITE, storage_rate, tuning, now)
+    out: list[Finding] = snapshot_findings(
+        site.orphan_vms, _SITE, storage_rate, tuning, now, hypervisor=hypervisor
+    )
 
     for vm in site.orphan_vms:
         monthly = vm.committed_gib * storage_rate
@@ -947,6 +962,8 @@ def snapshot_findings(
     tuning: FinOpsTuning,
     now: datetime,
     labels: dict[str, str] | None = None,
+    *,
+    hypervisor: str = "vsphere",
 ) -> list[Finding]:
     """Old snapshots and pending consolidations, one finding of each kind per vm at most.
 
@@ -954,6 +971,8 @@ def snapshot_findings(
     two-week-old snapshot of a quiet vm is small and still the thing that breaks a restore.
     A snapshot with no create time is never called old.
     """
+    if hypervisor == "proxmox":
+        return _pve_snapshot_findings(vms, region, storage_rate, tuning, now, labels)
     limit = timedelta(days=float(tuning.onprem_snapshot_max_days))
     out: list[Finding] = []
     for vm in vms:
@@ -1014,6 +1033,93 @@ def _snapshot_summary(
     )
 
 
+def _pve_snapshot_findings(
+    vms: Iterable[Vm],
+    region: str,
+    storage_rate: Decimal,
+    tuning: FinOpsTuning,
+    now: datetime,
+    labels: dict[str, str] | None,
+) -> list[Finding]:
+    """old proxmox snapshots, priced only on what the storage says they hold: the ram
+    states of the old ones, and the zfs space of the disks' snapshots once every snapshot
+    is old. with a newer one left the disks' blocks are shared with it, so they aren't
+    offered back"""
+    limit = timedelta(days=float(tuning.onprem_snapshot_max_days))
+    out: list[Finding] = []
+    for vm in vms:
+        old = [s for s in vm.snapshots if s.created is not None and now - s.created > limit]
+        if not old:
+            continue
+        states = sum((s.state_gib or Decimal(0) for s in old), Decimal(0))
+        disk = vm.snapshot_disk_gib if len(old) == len(vm.snapshots) else None
+        size = states + (disk or Decimal(0))
+        out.append(
+            Finding(
+                kind=OLD_SNAPSHOT,
+                resource_id=(labels or {}).get(vm.uid, vm.name),
+                region=region,
+                summary=_pve_snapshot_summary(vm, old, size, disk, now, tuning),
+                monthly=size * storage_rate,
+                approximate=True,
+                uid=vm.uid,
+                uncommitted=True,
+            )
+        )
+    return out
+
+
+def _pve_snapshot_summary(
+    vm: Vm,
+    old: list[Snapshot],
+    size: Decimal,
+    disk: Decimal | None,
+    now: datetime,
+    tuning: FinOpsTuning,
+) -> str:
+    parts = []
+    for snap in old:
+        part = f"'{snap.path}' {_age(now - snap.created)}"
+        if snap.ram_state:
+            where = f" on {snap.state_storage}" if snap.state_storage else ""
+            part += (
+                f" (ram state ~{_fine_size(snap.state_gib)})"
+                if snap.state_gib is not None
+                else f" (ram state{where}, size not reported)"
+            )
+        tool = _backup_tool(snap.name)
+        if tool:
+            part += f" (left behind by {tool}, the backup job did not clean up)"
+        parts.append(part)
+    held = f"holding ~{_fine_size(size)}" if size > 0 else "of unknown size"
+    notes = []
+    if disk is None and vm.snapshot_disk_gib is not None and vm.snapshot_disk_gib > 0:
+        newer = len(vm.snapshots) - len(old)
+        notes.append(
+            f"their disk blocks, ~{_fine_size(vm.snapshot_disk_gib)} on zfs, are shared "
+            f"with {newer} newer snapshot(s), so they aren't counted"
+        )
+    if vm.snapshot_unsized:
+        notes.append(
+            f"what they hold on {', '.join(vm.snapshot_unsized)} isn't priced, pve doesn't "
+            "report a snapshot's size there"
+        )
+    kind, _, vmid = vm.uid.partition("/")
+    tool = "pct" if kind == "lxc" else "qm"
+    if len(old) == 1:
+        how = f"`{tool} delsnapshot {vmid} {old[0].name}`"
+    else:
+        how = f"`{tool} delsnapshot {vmid} <name>` for each"
+    return (
+        f"{vm.name} has {len(old)} of {len(vm.snapshots)} snapshot(s) older than "
+        f"{tuning.onprem_snapshot_max_days:g} days: {', '.join(parts)}, {held}"
+        + "".join(f". {note}" for note in notes)
+        + " — they are likely no longer needed. check no backup or change still relies on "
+        f"them, then remove them on the guest's snapshots tab or with {how}. never remove "
+        "the zfs, lvm or rbd snapshot underneath by hand, the guest config still names it"
+    )
+
+
 def _backup_tool(name: str) -> str | None:
     upper = name.upper()
     return next((tool for mark, tool in _BACKUP_SNAPSHOTS if mark in upper), None)
@@ -1030,6 +1136,14 @@ def _age(delta: timedelta) -> str:
 def _gib_fine(value: Decimal) -> str:
     # a snapshot delta is often a few gib, where `_gib` rounds to nothing useful
     return f"{float(value):,.1f}" if value < 10 else _gib(value)
+
+
+def _fine_size(gib: Decimal) -> str:
+    # an idle guest's ram state is a few mib, where `~0.0 GiB` says nothing
+    if gib >= 1:
+        return f"{_gib_fine(gib)} GiB"
+    mib = gib * 1024
+    return f"{max(mib, Decimal(1)) if mib > 0 else 0:,.0f} MiB"
 
 
 def site_storage_rate(priced: Iterable[tuple[Pool, dict]]) -> Decimal | None:
@@ -1227,7 +1341,8 @@ def _unaccounted_gib(
         if not live:
             return None
     used = sum((ds.capacity_gib - ds.free_gib for ds in live), Decimal(0))
-    claimed = sum((vm.committed_gib for vm in vms), Decimal(0))
+    # a proxmox snapshot's sized space is in no committed, and it is accounted for
+    claimed = sum((vm.committed_gib + vm.snapshot_gib for vm in vms), Decimal(0))
     raw = used - claimed
     owned = [guest for guest in guests if guest.detached_gib > 0]
     explained = min(sum((g.detached_gib for g in owned), Decimal(0)), max(raw, Decimal(0)))
