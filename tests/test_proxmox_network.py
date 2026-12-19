@@ -26,7 +26,8 @@ def at(day: date, hour: float) -> int:
 def rows(day: date, *, netin=1000.0, netout=250.0, running=48, slots=48) -> list[dict]:
     out = []
     for i in range(slots):
-        row = {"time": at(day, i / 2), "maxcpu": 2, "maxmem": 4 * 1024**3}
+        # stamped with the slot's end, as pve does
+        row = {"time": at(day, (i + 1) / 2), "maxcpu": 2, "maxmem": 4 * 1024**3}
         if i < running:
             row.update(cpu=0.1, mem=1024**3, netin=netin, netout=netout)
         out.append(row)
@@ -52,21 +53,31 @@ def test_a_day_the_rrd_has_nothing_of_is_not_metered():
 
 
 def test_the_slot_length_is_read_off_the_rrd():
-    ten = [{**row, "time": at(D1, i / 6)} for i, row in enumerate(rows(D1, slots=144, running=144))]
+    ten = [{**row, "time": at(D1, (i + 1) / 6)}
+           for i, row in enumerate(rows(D1, slots=144, running=144))]
     slots = Slots.of(ten)
     assert slots.step == 600
     assert traffic({"q": slots}, [D1])[D1]["q"].in_gib == Decimal(1000) * 600 * 144 / GIB
 
 
-def test_the_slot_still_being_filled_is_not_metered():
+def test_the_slot_ending_at_midnight_is_the_day_before():
+    data = rows(D1, slots=48, running=48)
+    assert data[-1]["time"] == at(D2, 0)
+    got = traffic({"q": Slots.of(data)}, [D1, D2])
+    assert set(got) == {D1}
+    assert got[D1]["q"].in_gib == Decimal(1000) * 1800 * 48 / GIB
+
+
+def test_every_slot_pve_answered_is_over_and_metered():
     data = rows(D1, slots=4, running=4)
     slots = Slots.of(data)
-    # read 10 minutes into the fourth slot
-    now = data[3]["time"] + 600
-    got = traffic({"q": slots}, [D1], now)[D1]["q"]
-    assert got.in_gib == Decimal(1000) * 1800 * 3 / GIB
-    assert traffic({"q": slots}, [D1], data[3]["time"] + 1800)[D1]["q"].in_gib == (
+    # read 10 minutes after the fourth slot ended: all four are in
+    assert traffic({"q": slots}, [D1], data[3]["time"] + 600)[D1]["q"].in_gib == (
         Decimal(1000) * 1800 * 4 / GIB
+    )
+    # a row stamped later than the read is a skewed clock, not metered
+    assert traffic({"q": slots}, [D1], data[2]["time"])[D1]["q"].in_gib == (
+        Decimal(1000) * 1800 * 3 / GIB
     )
 
 
@@ -88,7 +99,8 @@ def test_rebuild_meters_every_day_asked():
             ram_gib=Decimal(4), disk_gib=Decimal(32), committed_gib=Decimal(32))
     site = SiteInventory(pools=(Pool("lab", "cluster", None,
                                      (Host("pve-1", 8, 16, Decimal(64), True),), (), (vm,)),))
-    node = [{"time": at(d, h / 2), "maxcpu": 8, "cpu": 0.1} for d in (D1, D2) for h in range(48)]
+    node = [{"time": at(d, (h + 1) / 2), "maxcpu": 8, "cpu": 0.1}
+            for d in (D1, D2) for h in range(48)]
     built = rebuild(site, {"pve-1": Slots.of(node)},
                     {"qemu/100": Slots.of(rows(D1) + rows(D2, netin=10.0))}, [D1, D2])
     assert built.traffic[D2]["qemu/100"].in_gib == Decimal(10) * 1800 * 48 / GIB

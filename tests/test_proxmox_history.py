@@ -32,8 +32,9 @@ def at(day: date, hour: float) -> int:
 
 
 def node_rows(*days: date) -> list[dict]:
-    return [{"time": at(d, h / 2), "maxcpu": 8, "cpu": 0.1, "memtotal": 64 * GIB}
-            for d in days for h in range(48)] + [{"time": at(days[-1], 24)}]
+    # pve stamps a slot with its end: 00:30 is the day's first, 24:00 its last
+    return [{"time": at(d, (h + 1) / 2), "maxcpu": 8, "cpu": 0.1, "memtotal": 64 * GIB}
+            for d in days for h in range(48)] + [{"time": at(days[-1], 24.5)}]
 
 
 def guest_rows(day: date, running: int, *, slots: int = 48, cpus: float = 2,
@@ -41,7 +42,7 @@ def guest_rows(day: date, running: int, *, slots: int = 48, cpus: float = 2,
     """`slots` half-hours from `start`, the first `running` of them up"""
     out = []
     for i in range(slots):
-        row = {"time": at(day, start + i / 2), "maxcpu": cpus, "maxmem": ram_gib * GIB,
+        row = {"time": at(day, start + (i + 1) / 2), "maxcpu": cpus, "maxmem": ram_gib * GIB,
                "maxdisk": 32 * GIB, "disk": 0}
         if i < running:
             row.update(cpu=0.3, mem=GIB)
@@ -69,14 +70,16 @@ def one(built, day) -> dict[str, Vm]:
 # --- the slots -------------------------------------------------------------------------
 
 
-def test_slots_keep_rows_with_data_by_utc_day():
-    rows = [{"time": at(D1, 23.5), "maxcpu": 2}, {"time": at(D2, 0), "maxcpu": 2},
-            {"time": at(D2, 0.5)},                    # before it existed, or being filled
-            {"time": at(D2, 1), "cpu": 0.1},          # no sizes is no slot
+def test_slots_keep_rows_with_data_by_the_utc_day_they_began():
+    rows = [{"time": at(D1, 23.5), "maxcpu": 2},
+            {"time": at(D2, 0), "maxcpu": 2},     # 23:30 to midnight, the day before's
+            {"time": at(D2, 0.5), "maxcpu": 2},
+            {"time": at(D2, 1)},                  # a gap, or before it existed
+            {"time": at(D2, 1.5), "cpu": 0.1},    # no sizes is no slot
             "not a row", {"maxcpu": 2}]
     slots = Slots.of(rows)
-    assert slots.first == D1
-    assert {d: len(r) for d, r in slots.days.items()} == {D1: 1, D2: 1}
+    assert slots.first == D1 and slots.step == 1800
+    assert {d: len(r) for d, r in slots.days.items()} == {D1: 2, D2: 1}
 
 
 def test_an_unread_rrd_is_no_slots():

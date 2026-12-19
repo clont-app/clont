@@ -78,7 +78,7 @@ def rrd(rows, cpu, mem, maxmem, step=10800):
             "netout": 900.25,
         }
         for i in range(rows)
-    ] + [{"time": int(NOW)}]  # the last slot, not filled in yet
+    ] + [{"time": int(NOW)}]  # a slot the rrd holds nothing for
 
 
 def api():

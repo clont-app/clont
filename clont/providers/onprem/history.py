@@ -13,6 +13,10 @@ the same slots meter each guest's traffic: `netin`/`netout` are bytes a second o
 slot, so a day is their sum times the slot's length. pve counts every byte on the
 guest's nics, traffic to its neighbours on the same bridge too, so this is a meter of
 what it moved and not an internet egress bill
+
+a row's `time` is when its slot ends (perl's `RRDs::fetch` hands back start + step), and
+pve answers only slots that are over: a burst at 01:00:10 is in the 01:01:00 row, and a
+read at 01:00:40 has no row for it yet. so the slot ending at midnight is the day before's
 """
 
 from __future__ import annotations
@@ -41,19 +45,20 @@ class Slots:
 
     @classmethod
     def of(cls, rows: object) -> Slots:
+        kept = [
+            row for row in (rows if isinstance(rows, list) else ())
+            if isinstance(row, dict) and isinstance(row.get("time"), int | float)
+            # one from before the guest existed, or a gap, is time alone
+            and len(row) > 1 and row.get("maxcpu") is not None
+        ]
+        step = _step([float(r["time"]) for r in kept])
         by_day: dict[date, list[dict]] = {}
-        times: list[float] = []
-        for row in rows if isinstance(rows, list) else ():
-            if not isinstance(row, dict) or not isinstance(row.get("time"), int | float):
-                continue
-            # the slot being filled, or one from before the guest existed, is time alone
-            if len(row) < 2 or row.get("maxcpu") is None:
-                continue
-            day = datetime.fromtimestamp(row["time"], UTC).date()
+        for row in kept:
+            # stamped with its end, so it is the day its slot began
+            day = datetime.fromtimestamp(row["time"] - (step or 1), UTC).date()
             by_day.setdefault(day, []).append(row)
-            times.append(float(row["time"]))
         days = {d: tuple(sorted(r, key=lambda x: x["time"])) for d, r in by_day.items()}
-        return cls(first=min(days) if days else None, days=days, step=_step(times))
+        return cls(first=min(days) if days else None, days=days, step=step)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +90,7 @@ def rebuild(
     now: float | None = None,
 ) -> Rebuilt:
     """each of `days` as a site, off the rrd slots. `None` is an rrd that wasn't read,
-    `now` when the slots were read, so the one still being filled is not metered"""
+    `now` when the slots were read, nothing later is metered"""
     out = Rebuilt(
         unread=sorted(vm.name for vm in site.vms() if guests.get(vm.uid) is None),
         traffic=traffic(guests, days, now),
@@ -159,8 +164,8 @@ def traffic(
     guests: dict[str, Slots | None], days: list[date], now: float | None = None
 ) -> dict[date, dict[str, Traffic]]:
     """each guest's bytes in and out a day: the slots' rates times the slot length. a slot
-    with no rate (the guest was off) moved nothing. the slot still being filled is left
-    out, its rate is an average of the part that's over"""
+    with no rate (the guest was off) moved nothing. pve answers only slots that are over,
+    a row stamped after `now` would be a clock skew and is left out"""
     out: dict[date, dict[str, Traffic]] = {}
     for uid, slots in guests.items():
         if slots is None or slots.step is None:
@@ -168,7 +173,7 @@ def traffic(
         step = Decimal(str(slots.step))
         for day in days:
             rows = tuple(
-                r for r in slots.days.get(day, ()) if now is None or r["time"] + slots.step <= now
+                r for r in slots.days.get(day, ()) if now is None or r["time"] <= now
             )
             if not rows:
                 continue
