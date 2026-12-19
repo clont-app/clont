@@ -43,7 +43,7 @@ from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.core.registry import register
 from clont.finops.models import CostRecord, Recommendation
 from clont.finops.onprem import subscription
-from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate
+from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate, node_rates
 from clont.providers.onprem.inventory import Pool, SiteInventory, vm_place
 from clont.providers.onprem.metrics import Usage
 from clont.providers.onprem.provider import OnPremProvider
@@ -144,6 +144,15 @@ class OnPremCostCollector:
         card = subscription.card(own, pool, prices)
         measured = usage or {}
         result = allocate(pool.allocation_payload(card, measured))
+        if source is None and (unplaced := pool.unplaced_node_cards(own)):
+            # still paid: the shared part carries it, so the pool total stays whole
+            log.warning(
+                "%s: pool %s has a node card for %s, which it has no node of or could not "
+                "read; spread over the cluster",
+                self._provider.alias,
+                pool.key,
+                ", ".join(unplaced),
+            )
         when = Period(start=day, end=day)
         shared = {"cluster": pool.key, "pool_kind": pool.kind}
         if source:
@@ -182,6 +191,7 @@ class OnPremCostCollector:
                 }
                 # proxmox: the nodes its replication copies sit on, in its disk figure
                 | ({"replicated_to": ",".join(vm.replicas)} if vm.replicas else {})
+                | _node_rate_dimensions(result, vm.host)
                 | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid])
                 | _cpu_dimensions(vm, measured.get(vm.uid)),
             )
@@ -302,6 +312,36 @@ def _pool_dimensions(pool: Pool, result: dict, measured: dict[str, Usage]) -> di
         "measured_vms": str(sum(1 for vm in pool.vms if vm.uid in measured)),
         "total_used_monthly": _num(result["total_used"]),
         "total_provisioned_monthly": _num(result["total_provisioned"]),
+    } | _node_dimensions(result)
+
+
+def _node_dimensions(result: dict) -> dict[str, str]:
+    """a pool priced per node: what each node costs of its own, and its rates"""
+    nodes = result.get("nodes")
+    if nodes is None:
+        return {}
+
+    def each(pick) -> str:
+        return ",".join(f"{name}={_num(pick(node))}" for name, node in sorted(nodes.items()))
+
+    return {
+        "shared_monthly": _num(result["shared_monthly"]),
+        "node_monthly": each(lambda node: node["monthly"]),
+        "node_rate_vcpu_hour": each(lambda node: node["rates"]["vcpu_hour"]),
+        "node_rate_ram_gib_hour": each(lambda node: node["rates"]["ram_gib_hour"]),
+        "node_overcommit_vcpu": each(lambda node: node["overcommit"]["vcpu"]),
+        "node_cards_unplaced": ",".join(result["folded"]),
+    }
+
+
+def _node_rate_dimensions(result: dict, host: str | None) -> dict[str, str]:
+    """the rates this vm was billed at, when they are its node's and not the pool's"""
+    if result.get("nodes") is None:
+        return {}
+    rates, _ = node_rates(result, host)
+    return {
+        "rate_vcpu_hour": _num(rates["vcpu_hour"]),
+        "rate_ram_gib_hour": _num(rates["ram_gib_hour"]),
     }
 
 

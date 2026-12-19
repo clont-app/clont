@@ -23,6 +23,21 @@ The one trap: `hardware_amortization` and `hardware_capex`/`lifetime_months` are
 spellings of the *same* line. Merging them per key would sum both and bill the iron
 twice, so a cluster that names either hardware line drops both of the site's.
 
+A cluster of mixed hardware names its nodes, each with the lines that are its own:
+
+        clusters:
+          lab-pve:
+            rate_card: {rack_and_network: 300}       # shared: switch, san, staff
+            nodes:
+              pve-1: {hardware_capex: 24000, power_and_cooling: 120}
+              pve-2: {hardware_capex: 9000, power_and_cooling: 60}
+
+Then the cluster card is what the nodes share, and `rates.allocate` bills each vm at its
+node's rate. The site card stays the default for what nobody names, so a line any node
+names is the nodes' alone: the site's copy of it drops from the shared part (the
+cluster's own copy stays, it was written there on purpose). A node card with capex and
+no lifetime takes the cluster's or the site's lifetime, a lifetime is not a cost.
+
 This module validates at load time, so a card that cannot produce a price fails on
 startup instead of at the first collection — `pool_monthly` is the same function the
 allocator uses, so there is one rule, not two that drift.
@@ -37,7 +52,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from clont.core.errors import ConfigError
-from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, pool_monthly
+from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, card_total, pool_monthly
 from clont.providers.onprem.inventory import DEFAULT_TAG_KEYS
 
 _HARDWARE = ("hardware_amortization", "hardware_capex")
@@ -122,6 +137,31 @@ class ClusterConfig(_Model):
 
     rate_card: RateCard = Field(default_factory=RateCard)
     weights: Weights | None = None
+    # mixed hardware: node name -> the lines that are that node's own
+    nodes: dict[str, RateCard] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _node_names(self) -> ClusterConfig:
+        if any(not name.strip() for name in self.nodes):
+            raise ValueError("a node card has an empty name")
+        return self
+
+    def split(self, site: RateCard) -> tuple[RateCard, dict[str, RateCard]]:
+        """the shared card and each node's, laid over the site. see the module doc"""
+        # a lifetime is not a cost, the shared capex still needs it
+        named = {key for card in self.nodes.values() for key in card.lines()} - {"lifetime_months"}
+        if named & set(_HARDWARE):
+            named |= set(_HARDWARE)
+        inherited = {key: value for key, value in site.lines().items() if key not in named}
+        shared = self.rate_card.over(RateCard(**inherited))
+        lifetime = self.rate_card.over(site).lifetime_months
+        nodes = {
+            name: card
+            if card.hardware_capex is None or card.lifetime_months is not None or lifetime is None
+            else card.model_copy(update={"lifetime_months": lifetime})
+            for name, card in self.nodes.items()
+        }
+        return shared, nodes
 
 
 class InventoryConfig(_Model):
@@ -251,9 +291,15 @@ class OnPremSite(_Model):
         listed with no overrides.
         """
         own = self.clusters.get(cluster) or ClusterConfig()
+        weights = (own.weights or self.weights).model_dump()
+        if not own.nodes:
+            return {"rate_card": own.rate_card.over(self.rate_card).lines(), "weights": weights}
+        shared, nodes = own.split(self.rate_card)
         return {
-            "rate_card": own.rate_card.over(self.rate_card).lines(),
-            "weights": (own.weights or self.weights).model_dump(),
+            "rate_card": shared.lines(),
+            "weights": weights,
+            # `Pool.allocation_payload` puts each next to its node's iron
+            "node_cards": {name: card.lines() for name, card in nodes.items()},
         }
 
     def card_for(self, key: str, name: str) -> dict[str, dict[str, Decimal]]:
@@ -275,11 +321,21 @@ class OnPremSite(_Model):
         # with clusters named it is free to be a fragment (a lifetime, a power line)
         subjects = self.pools() or {"": self.pool("")}
         for name, pool in subjects.items():
+            where = f"cluster {name!r}" if name else "site rate_card"
+            nodes = pool.get("node_cards") or {}
             try:
-                pool_monthly(pool["rate_card"])
+                if not nodes:
+                    pool_monthly(pool["rate_card"])
+                    continue
+                # the nodes may carry every line, the shared part only has to be sound
+                card_total(pool["rate_card"])
             except ConfigError as exc:
-                where = f"cluster {name!r}" if name else "site rate_card"
                 raise ValueError(f"{where}: {exc}") from None
+            for node, card in nodes.items():
+                try:
+                    pool_monthly(card)
+                except ConfigError as exc:
+                    raise ValueError(f"{where}, node {node!r}: {exc}") from None
         return self
 
 

@@ -89,7 +89,7 @@ from clont.finops.base import FinOpsTuning
 from clont.finops.guests import GuestStorage
 from clont.finops.models import CostRecord, Recommendation
 from clont.finops.onprem import cns, gc, subscription, volumes
-from clont.finops.onprem.rates import allocate
+from clont.finops.onprem.rates import allocate, node_rates
 from clont.providers.onprem.inventory import (
     CloneHistory,
     Pool,
@@ -412,8 +412,6 @@ def usage_findings(
     telling an operator to shrink a machine they are about to delete is noise.
     """
     hours = Decimal(str(priced["hours_per_month"]))
-    cpu_rate = _handback_rate(priced, "vcpu_hour", "vcpu") * hours
-    ram_rate = _handback_rate(priced, "ram_gib_hour", "ram") * hours
     floor = Decimal(str(tuning.onprem_min_savings_usd))
     idle_cpu = Decimal(str(tuning.idle_cpu_pct))
     idle_ram = Decimal(str(tuning.onprem_idle_ram_pct))
@@ -425,6 +423,9 @@ def usage_findings(
         row = usage.get(vm.uid)
         if row is None or not vm.running:
             continue
+        # a pool priced per node gives back what the vm's own node charges
+        cpu_rate = _handback_rate(priced, "vcpu_hour", "vcpu", vm.host) * hours
+        ram_rate = _handback_rate(priced, "ram_gib_hour", "ram", vm.host) * hours
         billed = vm.billed_vcpu(row.vcpu)
         monthly = billed * cpu_rate + vm.ram_gib * ram_rate
         if _cpu_pct(vm, row) <= idle_cpu and row.ram_pct <= idle_ram:
@@ -526,16 +527,18 @@ def _ceil_decimal(value: Decimal) -> Decimal:
     return value.to_integral_value(rounding=ROUND_CEILING)
 
 
-def _handback_rate(priced: dict, rate: str, dimension: str) -> Decimal:
+def _handback_rate(priced: dict, rate: str, dimension: str, node: str | None = None) -> Decimal:
     """What one unit a *vm* gives back is worth, on a pool that may be oversubscribed.
 
     `allocate()` divides the pool over capacity, so the rate assumes the cluster is
     exactly full. Dividing by the oversubscription turns an allocated unit back into the
     iron it really occupies; a pool with slack has a ratio under 1 and is left alone,
-    because the empty half is headroom and not a discount.
+    because the empty half is headroom and not a discount. a pool priced per node uses
+    the node's rate and the node's oversubscription. storage is pool-wide either way
     """
-    oversubscribed = max(Decimal(str(priced["overcommit"][dimension])), Decimal(1))
-    return Decimal(str(priced["rates"][rate])) / oversubscribed
+    rates, overcommit = node_rates(priced, node)
+    oversubscribed = max(Decimal(str(overcommit[dimension])), Decimal(1))
+    return Decimal(str(rates[rate])) / oversubscribed
 
 
 def site_findings(
@@ -1178,14 +1181,24 @@ def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
     pool_monthly = Decimal(str(priced["pool_monthly"]))
     busy = {vm.host for vm in pool.vms if vm.running}
 
+    nodes = priced.get("nodes") or {}
+    hours = Decimal(str(priced["hours_per_month"]))
     out: list[Finding] = []
     for host in pool.hosts:
         if host.powered_on and host.name in busy:
             continue
-        share = Decimal(str(weights["cpu"])) * Decimal(host.cores) / Decimal(
-            str(capacity["vcpu"])
-        ) + Decimal(str(weights["ram"])) * host.ram_gib / Decimal(str(capacity["ram_gib"]))
-        monthly = pool_monthly * share
+        if host.name in nodes:
+            # priced per node: its own card plus its share of the shared part
+            rates = nodes[host.name]["rates"]
+            monthly = (
+                Decimal(str(rates["vcpu_hour"])) * Decimal(host.cores)
+                + Decimal(str(rates["ram_gib_hour"])) * host.ram_gib
+            ) * hours
+        else:
+            share = Decimal(str(weights["cpu"])) * Decimal(host.cores) / Decimal(
+                str(capacity["vcpu"])
+            ) + Decimal(str(weights["ram"])) * host.ram_gib / Decimal(str(capacity["ram_gib"]))
+            monthly = pool_monthly * share
         if monthly < floor:
             continue
         iron = f"{host.cores} cores / {_gib(host.ram_gib)} GiB in {pool.name}"

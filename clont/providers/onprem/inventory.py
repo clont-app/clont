@@ -314,18 +314,43 @@ class Pool:
         what it reserved — an absent measurement must never read as zero usage.
         """
         measured = usage or {}
-        return {
-            **pool_card,
+        cards = pool_card.get("node_cards") or {}
+        payload = {
+            **{key: value for key, value in pool_card.items() if key != "node_cards"},
             "capacity": {key: str(value) for key, value in self.capacity().items()},
-            "vms": [self._vm_row(vm, measured.get(vm.uid)) for vm in self.vms],
+            "vms": [self._vm_row(vm, measured.get(vm.uid), bool(cards)) for vm in self.vms],
         }
+        if cards:
+            payload["nodes"] = self._nodes(cards)
+        return payload
+
+    def _nodes(self, cards: dict[str, dict]) -> dict[str, dict]:
+        """every host with its iron and its own card, `{}` where it has none. a card for a
+        node this pass does not have comes with no iron, the shared part pays it"""
+        nodes: dict[str, dict] = {
+            host.name: {
+                "rate_card": cards.get(host.name) or {},
+                "capacity": {"vcpu": str(host.cores), "ram_gib": str(host.ram_gib)},
+            }
+            for host in self.hosts
+        }
+        for name, card in cards.items():
+            nodes.setdefault(name, {"rate_card": card})
+        return nodes
+
+    def unplaced_node_cards(self, pool_card: dict) -> tuple[str, ...]:
+        """node cards that name no host of this pool: a typo, or a node gone"""
+        hosts = {host.name for host in self.hosts}
+        return tuple(sorted(set(pool_card.get("node_cards") or {}) - hosts))
 
     @staticmethod
-    def _vm_row(vm: Vm, row: Usage | None) -> dict:
+    def _vm_row(vm: Vm, row: Usage | None, by_node: bool = False) -> dict:
         provisioned = vm.provisioned(row.vcpu if row is not None else None)
         out = {"name": vm.uid, "provisioned": {k: str(v) for k, v in provisioned.items()}}
         if row is not None:
             out["used"] = {k: str(v) for k, v in row.used(vm.committed_gib).items()}
+        if by_node and vm.host:
+            out["node"] = vm.host
         return out
 
     @property

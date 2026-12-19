@@ -7,7 +7,8 @@ cluster is flagged, and so is a node whose subscription lapsed or is due soon.
 
 the money is proxmox's eur list price. it goes on a pool's card only when the operator
 says what a euro is in the card's currency (`subscription.eur_rate`) and the card has no
-`licenses` line of its own: clont never prices a line it guessed.
+`licenses` line of its own: clont never prices a line it guessed. a pool priced per node
+puts each node's subscription on that node's card, so a premium node's vms pay for it.
 """
 
 from __future__ import annotations
@@ -68,11 +69,33 @@ def licenses_monthly(pool: Pool, prices: SubscriptionConfig | None) -> Decimal |
     return yearly_eur(pool, prices) * prices.eur_rate / _MONTHS
 
 
+def node_licenses_monthly(pool: Pool, prices: SubscriptionConfig | None) -> dict[str, Decimal]:
+    """each node's active subscription a month in the card's currency, for a pool priced
+    per node. empty unless the operator gave the exchange rate"""
+    if prices is None or prices.eur_rate is None:
+        return {}
+    return {
+        host.name: prices.price(sub.level) * sockets(host, sub) * prices.eur_rate / _MONTHS
+        for host, sub in read(pool)
+        if sub.active and sub.level
+    }
+
+
 def card(card: dict, pool: Pool, prices: SubscriptionConfig | None) -> dict:
-    """the pool's card with its subscriptions as the `licenses` line, if it has none"""
+    """the pool's card with its subscriptions as the `licenses` line, if it has none. priced
+    per node, each node's goes on its own card, unless that card has a `licenses` line"""
     lines = card.get("rate_card") or {}
     if "licenses" in lines:
         return card
+    nodes = card.get("node_cards")
+    if nodes:
+        per_node = node_licenses_monthly(pool, prices)
+        added = {
+            name: {**(nodes.get(name) or {}), "licenses": monthly}
+            for name, monthly in per_node.items()
+            if "licenses" not in (nodes.get(name) or {})
+        }
+        return {**card, "node_cards": {**nodes, **added}} if added else card
     monthly = licenses_monthly(pool, prices)
     if monthly is None:
         return card
@@ -96,6 +119,14 @@ def dimensions(pool: Pool, prices: SubscriptionConfig | None, own: dict) -> dict
         out["subscription_next_due"] = min(due).isoformat()
     if "licenses" in (own.get("rate_card") or {}):
         out["licenses_from"] = "card"
+    elif own.get("node_cards"):
+        nodes = own["node_cards"]
+        priced = node_licenses_monthly(pool, prices)
+        froms = {"card" for card in nodes.values() if "licenses" in card}
+        if any("licenses" not in (nodes.get(name) or {}) for name in priced):
+            froms.add("subscription")
+        if froms:
+            out["licenses_from"] = ",".join(sorted(froms))
     elif licenses_monthly(pool, prices) is not None:
         out["licenses_from"] = "subscription"
     return out

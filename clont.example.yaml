@@ -85,6 +85,13 @@ aws:
 #         rate_card: {hardware_capex: 480000, licenses: 6000}
 #       dev-gen9:
 #         rate_card: {hardware_capex: 120000, lifetime_months: 60}
+#       # mixed hardware: name the nodes, each with its own lines. the cluster card is
+#       # then what they share, and a vm pays its node's rate
+#       # lab-pve:
+#       #   rate_card: {rack_and_network: 300}
+#       #   nodes:
+#       #     pve-1: {hardware_capex: 24000, power_and_cooling: 120}
+#       #     pve-2: {hardware_capex: 9000, power_and_cooling: 60}
 
 # Kubernetes. Not a provider: a cluster is a *source*, priced through a pool that
 # already exists. priced_by names a site under `onprem:` (its vms) or an account

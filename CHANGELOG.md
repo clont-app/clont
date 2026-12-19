@@ -46,6 +46,12 @@
   `thin-overcommit` now fires on proxmox, off the guest configs' sizes. a hyperconverged
   ceph says its copies and raw size (`storage_copies`, `storage_raw_gib`), and two
   pools on one crush root count their shared free space once
+- mixed hardware: a cluster may name its nodes (`clusters.<name>.nodes`), each with the
+  lines that are its own. a vm is billed at its node's rate (its own card over its own
+  cores and GiB, plus the cluster card spread over all of them), storage stays
+  cluster-wide, and the pool still bills the whole card. a line a node names drops the
+  site's copy of it. on proxmox each node's subscription goes on its own card. the pool
+  record carries `node_monthly` and each node's rates, a vm record the rates it paid
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
   reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
   subscriptions show up in the report

@@ -188,6 +188,33 @@ two notes:
 
 every key that exists is in [../clont.example.yaml](../clont.example.yaml).
 
+**mixed hardware in one cluster.** one rate per core bills a vm on an old 16-core box
+the same as one on a new 128-core box. name the nodes, each with the lines that are its
+own, and the cluster card becomes what they share (the switch, the san, staff):
+
+```yaml
+    clusters:
+      lab-pve:
+        rate_card: {rack_and_network: 300}
+        nodes:
+          pve-1: {hardware_capex: 24000, power_and_cooling: 120}
+          pve-2: {hardware_capex: 9000, power_and_cooling: 60}
+```
+
+- a vm pays its node's rate: that node's card over that node's cores and GiB, plus
+  the cluster card spread over every core and GiB. storage stays cluster-wide.
+- a node with no card pays the shared part only. a card for a node clont doesn't
+  find (a typo, a node it couldn't read) is still paid, spread over the cluster, and
+  logged as a warning.
+- a line a node names is the nodes' alone, so the site's copy of it drops (the
+  cluster's own copy stays). a node's capex takes the cluster's or the site's
+  `lifetime_months`.
+- the pool record says what each node costs of its own (`node_monthly`), its rates
+  and its vcpu overcommit; a vm record says the rates it was billed at. idle, rightsize
+  and empty-host findings use the node's rates.
+- on proxmox with `subscription.eur_rate` set, each node's subscription goes on its
+  own card, unless that card has a `licenses` line.
+
 ## 5. optional: add your kubernetes clusters
 
 skip this if you only want vm-level numbers.
