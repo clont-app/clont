@@ -1,4 +1,4 @@
-"""`clont demo`: one scan of a fake aws account and a fake vcenter, no creds, offline"""
+"""`clont demo`: one scan of a fake aws account, vcenter and proxmox cluster, no creds, offline"""
 
 from clont.demo.scan import INSTALL_HINT, DemoUnavailable, scan
 

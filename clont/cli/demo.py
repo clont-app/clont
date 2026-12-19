@@ -14,11 +14,11 @@ def demo(
         False, "--verbose", "-v", help="show clont's own warnings while the demo scans"
     ),
 ) -> None:
-    """Scan a fake AWS account and a fake vCenter, print the waste report. Offline, no creds."""
+    """Scan a fake AWS account, vCenter and Proxmox cluster, print the waste report. Offline, no creds."""
     # imported here so a missing moto only costs this command
     from clont.demo import MARK, DemoUnavailable, scan
 
-    typer.echo("scanning a fake aws account and a fake vcenter ...", err=True)
+    typer.echo("scanning a fake aws account, vcenter and proxmox cluster ...", err=True)
     try:
         summary = scan(logging.WARNING if verbose else logging.ERROR)
     except DemoUnavailable as exc:

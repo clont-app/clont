@@ -40,6 +40,14 @@ VSPHERE_INSECURE_ENV = "CLONT_VSPHERE_INSECURE"    # self-signed lab cert, 1/tru
 VSPHERE_CA_BUNDLE_ENV = "CLONT_VSPHERE_CA_BUNDLE"  # pem for a private ca
 ENV_SITE_ALIAS = "vcenter"
 
+# the same for a proxmox ve cluster: a PVEAuditor token or user, never more
+PVE_HOST_ENV = "CLONT_PVE_HOST"            # host or host:port, 8006 when no port
+PVE_USER_ENV = "CLONT_PVE_USER"            # clont@pve!ro for a token, clont@pve for a login
+PVE_PASSWORD_ENV = "CLONT_PVE_PASSWORD"    # the token secret, or the password
+PVE_INSECURE_ENV = "CLONT_PVE_INSECURE"    # pve's own self-signed cert, 1/true
+PVE_CA_BUNDLE_ENV = "CLONT_PVE_CA_BUNDLE"  # pve's cluster ca, /etc/pve/pve-root-ca.pem
+ENV_PVE_ALIAS = "proxmox"
+
 # an aws first run with no yaml: the creds the shell already has, no role
 AWS_CURRENT_CREDS_ENV = "CLONT_AWS_CURRENT_CREDS"  # 0/false/no/off turns it off
 AWS_REGIONS_ENV = "CLONT_AWS_REGIONS"              # comma list, unset = every enabled region
@@ -613,31 +621,82 @@ def ensure() -> Path:
     return path
 
 
-def vsphere_from_env() -> OnPremSite | None:
-    """one site from CLONT_VSPHERE_*, default rate card. none when the host is unset"""
-    host = os.environ.get(VSPHERE_HOST_ENV, "").strip()
+def _site_from_env(
+    kind: str, host_env: str, user_env: str, password_env: str, insecure_env: str, ca_env: str
+) -> OnPremSite | None:
+    host = os.environ.get(host_env, "").strip()
     if not host:
         return None
-    user = os.environ.get(VSPHERE_USER_ENV, "").strip()
+    user = os.environ.get(user_env, "").strip()
     missing = [
         name
-        for name, value in (
-            (VSPHERE_USER_ENV, user),
-            (VSPHERE_PASSWORD_ENV, os.environ.get(VSPHERE_PASSWORD_ENV, "")),
-        )
+        for name, value in ((user_env, user), (password_env, os.environ.get(password_env, "")))
         if not value
     ]
     if missing:
-        raise ConfigError(f"{VSPHERE_HOST_ENV} is set but {', '.join(missing)} is not")
-    insecure = os.environ.get(VSPHERE_INSECURE_ENV, "").strip().lower() in ("1", "true", "yes")
+        raise ConfigError(f"{host_env} is set but {', '.join(missing)} is not")
+    insecure = os.environ.get(insecure_env, "").strip().lower() in ("1", "true", "yes")
+    endpoint, port = _host_port(host, host_env)
     inventory = InventoryConfig(
-        endpoint=host,
+        kind=kind,
+        endpoint=endpoint,
         username=user,
-        password_env=VSPHERE_PASSWORD_ENV,  # never copied into the config
+        password_env=password_env,  # never copied into the config
         verify_ssl=not insecure,
-        ca_bundle=os.environ.get(VSPHERE_CA_BUNDLE_ENV) or None,
+        ca_bundle=os.environ.get(ca_env) or None,
+        # no port: the kind's own, 443 or 8006
+        **({} if port is None else {"port": port}),
     )
     return OnPremSite.with_default_card(inventory)
+
+
+def _host_port(value: str, name: str) -> tuple[str, int | None]:
+    """`host`, `host:port` or `[v6]:port`, a pasted https:// and trailing / dropped"""
+    host = value.removeprefix("https://").rstrip("/")
+    port: str | None = None
+    if host.startswith("["):
+        inner, _, rest = host[1:].partition("]")
+        host, port = inner, rest.removeprefix(":") or None
+    elif host.count(":") == 1:
+        host, port = host.split(":")
+    if not host or "/" in host:
+        raise ConfigError(f"{name}={value!r} is not a host or host:port")
+    if port is None:
+        return host, None
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise ConfigError(f"{name}={value!r}: {port!r} is not a port")
+    return host, int(port)
+
+
+def vsphere_from_env() -> OnPremSite | None:
+    """one site from CLONT_VSPHERE_*, default rate card. none when the host is unset"""
+    return _site_from_env(
+        "vsphere",
+        VSPHERE_HOST_ENV,
+        VSPHERE_USER_ENV,
+        VSPHERE_PASSWORD_ENV,
+        VSPHERE_INSECURE_ENV,
+        VSPHERE_CA_BUNDLE_ENV,
+    )
+
+
+def pve_from_env() -> OnPremSite | None:
+    """one proxmox cluster from CLONT_PVE_*, default rate card. none when the host is unset"""
+    return _site_from_env(
+        "proxmox",
+        PVE_HOST_ENV,
+        PVE_USER_ENV,
+        PVE_PASSWORD_ENV,
+        PVE_INSECURE_ENV,
+        PVE_CA_BUNDLE_ENV,
+    )
+
+
+# alias, the host variable, the reader. the env names one site of each kind at most
+_ENV_SITES = (
+    (ENV_SITE_ALIAS, VSPHERE_HOST_ENV, vsphere_from_env),
+    (ENV_PVE_ALIAS, PVE_HOST_ENV, pve_from_env),
+)
 
 
 def aws_from_env() -> AWSConfig | None:
@@ -665,21 +724,27 @@ def _first_run(config: Config) -> bool:
 
 
 def load() -> Config:
-    """Load the yaml, plus a vcenter and the current aws creds from env when the yaml is empty"""
+    """Load the yaml, plus a vcenter, a proxmox cluster and the current aws creds from env
+    when the yaml has none"""
     config = Config()
     extra: dict[str, object] = {}
-    if os.environ.get(VSPHERE_HOST_ENV, "").strip():
+    sites: dict[str, OnPremSite] = {}
+    for alias, host_env, read in _ENV_SITES:
+        if not os.environ.get(host_env, "").strip():
+            continue
         if config.onprem:
-            log.info("onprem is set in %s, %s and friends ignored", config_path(), VSPHERE_HOST_ENV)
-        else:
-            site = vsphere_from_env()
-            log.warning(
-                "onprem.%s from %s at %s: priced with the default rate card, not your real costs",
-                ENV_SITE_ALIAS,
-                VSPHERE_HOST_ENV,
-                site.inventory.endpoint,
-            )
-            extra["onprem"] = {ENV_SITE_ALIAS: site}
+            log.info("onprem is set in %s, %s and friends ignored", config_path(), host_env)
+            continue
+        site = read()
+        log.warning(
+            "onprem.%s from %s at %s: priced with the default rate card, not your real costs",
+            alias,
+            host_env,
+            site.inventory.endpoint,
+        )
+        sites[alias] = site
+    if sites:
+        extra["onprem"] = sites
     if _first_run(config):
         aws = aws_from_env()
         if aws is not None:

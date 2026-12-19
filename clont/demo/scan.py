@@ -1,4 +1,5 @@
-"""one real scan cycle over fake data: a moto aws account and a made-up vcenter
+"""one real scan cycle over fake data: a moto aws account, a made-up vcenter and a made-up
+proxmox cluster
 
 everything the demo changes in the process is put back on the way out: the env (aws
 creds, CLONT_CONFIG), logging, the socket module and the on-prem provider class. the
@@ -19,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from clont.demo import aws as fake_aws
+from clont.demo import proxmox as fake_proxmox
 from clont.demo import vsphere as fake_vsphere
 from clont.reporting.summary import ScanSummary, summarize
 
@@ -99,12 +101,18 @@ def _quiet(level: int) -> Iterator[None]:
         root.setLevel(saved)
 
 
+def _demo_provider(alias: str, site, **kwargs):
+    if site.inventory is not None and site.inventory.kind == "proxmox":
+        return fake_proxmox.DemoProvider(alias, site, **kwargs)
+    return fake_vsphere.DemoProvider(alias, site, **kwargs)
+
+
 @contextmanager
-def _fake_vcenter() -> Iterator[None]:
+def _fake_onprem() -> Iterator[None]:
     from clont.agent import bootstrap
 
     saved = bootstrap.OnPremProvider
-    bootstrap.OnPremProvider = fake_vsphere.DemoProvider  # type: ignore[misc]
+    bootstrap.OnPremProvider = _demo_provider  # type: ignore[misc,assignment]
     try:
         yield
     finally:
@@ -122,7 +130,10 @@ def _config():
                 "regions": list(fake_aws.REGIONS),
             }
         },
-        onprem={fake_vsphere.ALIAS: fake_vsphere.config()},
+        onprem={
+            fake_vsphere.ALIAS: fake_vsphere.config(),
+            fake_proxmox.ALIAS: fake_proxmox.config(),
+        },
     )
 
 
@@ -141,14 +152,14 @@ def scan(log_level: int = logging.ERROR) -> ScanSummary:
         _fake_env(Path(scratch)),
         _offline(),
         _quiet(log_level),
-        _fake_vcenter(),
+        _fake_onprem(),
         mock_aws(),  # last in, first out: moto is gone before the env comes back
     ):
         fake_aws.seed()
         batch, _ = build_agent(_config()).run_cycle(force=True)
     return summarize(
         batch,
-        accounts=[fake_aws.ALIAS, fake_vsphere.ALIAS],
+        accounts=[fake_aws.ALIAS, fake_vsphere.ALIAS, fake_proxmox.ALIAS],
         duration_seconds=time.monotonic() - started,
         generated_at=generated_at,
     )

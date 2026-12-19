@@ -1,4 +1,4 @@
-"""`clont demo`: one real cycle over a moto account and a fake vcenter"""
+"""`clont demo`: one real cycle over a moto account, a fake vcenter and a fake pve cluster"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import os
 import socket
 import sys
 from collections import Counter
+from datetime import date
 
 import pytest
 import typer
@@ -13,8 +14,12 @@ from typer.testing import CliRunner
 
 from clont.agent import bootstrap
 from clont.cli.demo import demo
-from clont.demo import MARK, scan, vsphere
+from clont.core.models import Period
+from clont.demo import MARK, proxmox, scan, vsphere
+from clont.finops.base import FinOpsTuning
+from clont.finops.onprem.waste import OnPremWasteCollector
 from clont.providers.onprem.provider import OnPremProvider
+from clont.reporting.summary import SummaryFormat, render, to_jsonable
 
 pytest.importorskip("moto")
 
@@ -25,7 +30,7 @@ def summary():
 
 
 def _kinds(summary):
-    # kinds don't overlap between the two sides, so one counter covers both
+    # a vm kind counts both hypervisors, the per-side tests below tell them apart
     return Counter({f.kind: f.count for f in summary.findings})
 
 
@@ -37,20 +42,79 @@ def test_aws_side_finds_the_seeded_waste(summary):
     assert kinds["idle-elb"] == 1
 
 
-def test_vsphere_side_finds_the_seeded_waste(summary):
+def test_both_hypervisors_find_the_seeded_waste(summary):
     kinds = _kinds(summary)
-    assert kinds["stopped-vm"] == 3
-    assert kinds["old-vm-snapshot"] == 2
+    # vsphere 3 + proxmox 1, and so on
+    assert kinds["stopped-vm"] == 4
+    assert kinds["old-vm-snapshot"] == 3
+    assert kinds["idle-vm"] == 2
     assert kinds["orphaned-vmdk"] == 2
     assert kinds["unregistered-vm"] == 1
-    assert kinds["idle-vm"] == 1
     assert kinds["zombie-host"] == 1
     assert kinds["powered-off-host"] == 1
 
 
-def test_both_accounts_are_named_and_money_is_found(summary):
-    assert summary.accounts == ["aws-demo", "vsphere-demo"]
+def test_proxmox_side_finds_the_seeded_waste(summary):
+    kinds = _kinds(summary)
+    for kind in ("orphan-volume", "stray-volume", "unused-disk", "template-disk",
+                 "subscription-mixed", "subscription-renewal"):
+        assert kinds[kind] == 1, kind
+
+
+def test_every_account_is_named_and_money_is_found(summary):
+    assert summary.accounts == ["aws-demo", "vsphere-demo", "proxmox-demo"]
     assert summary.estimated_savings and summary.estimated_savings[0].amount > 0
+
+
+@pytest.fixture
+def pve():
+    provider = proxmox.DemoProvider(proxmox.ALIAS, proxmox.config())
+    provider.authenticate()
+    return provider
+
+
+def test_the_fake_cluster_is_read_by_the_real_reader(pve):
+    with pve._session() as session:
+        site = session.site(usage_window_days=14, browse=True)
+    # every path the reader asks has a canned reply, and it only ever reads
+    assert session.missed == []
+    assert {method for method, _ in session.calls} == {"GET"}
+    [pool] = site.pools
+    assert (pool.key, len(pool.hosts)) == (proxmox.CLUSTER, len(proxmox.NODES))
+    assert {h.subscription.status for h in pool.hosts} == {"active", "notfound"}
+    vms = {vm.name: vm for vm in site.vms()}
+    assert vms["ct-cache"].cpu_unbounded and vms["ct-batch"].cpu_limit == 2
+    # two weeks of rrd, so every running guest is measured
+    assert {vm.uid for vm in site.vms() if vm.running} == set(site.usage)
+    assert "storage/ceph" in site.volumes.unlisted
+
+
+def test_the_waste_pass_names_each_seeded_guest(pve):
+    recs = OnPremWasteCollector(pve, FinOpsTuning()).recommendations(
+        Period(start=date(2026, 12, 1), end=date(2026, 12, 2))
+    )
+    found = {(r.kind, r.resource.resource_id) for r in recs}
+    assert {
+        ("idle-vm", "reporting-01"),
+        ("stopped-vm", "erp-legacy"),
+        ("rightsize-vm", "build-01"),
+        ("template-disk", "tmpl-debian-13"),
+        ("unused-disk", "web-02:unused0"),
+        ("orphan-volume", "pve-c/local-lvm:vm-160-disk-0"),
+        ("stray-volume", "pve-c/local-lvm:vm-130-disk-1"),
+        ("subscription-mixed", proxmox.CLUSTER),
+        ("subscription-renewal", "pve-a"),
+    } <= found
+    # the lxc with no core limit is billed on the cores it used: only its ram moves
+    [cache] = [r for r in recs if r.resource.resource_id == "ct-cache"]
+    assert cache.kind == "rightsize-vm"
+    assert "on 16 GiB (no core limit)" in cache.summary
+
+
+def test_the_subscription_key_never_reaches_the_report(summary):
+    out = render(summary, SummaryFormat.REPORT) + str(to_jsonable(summary))
+    assert "pve2s-" not in out
+    assert "DEMO0000" not in out
 
 
 def test_the_demo_leaves_the_process_as_it_found_it(monkeypatch, tmp_path):
@@ -94,7 +158,7 @@ def test_cli_prints_the_report_between_two_marks():
     assert out.count(MARK) == 2
     first, report, last = out.split(MARK)
     assert "CLOUD WASTE REPORT" in report
-    assert "aws-demo, vsphere-demo" in report
+    assert "aws-demo, vsphere-demo, proxmox-demo" in report
     assert "CLOUD WASTE REPORT" not in first + last
 
 

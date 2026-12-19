@@ -71,7 +71,7 @@ custodian can fix things — clont only tells you.
 
 ## try it
 
-no cloud, no vcenter — a full report on fake aws + vsphere data:
+no cloud, no vcenter — a full report on fake aws, vsphere and proxmox data:
 
 ```sh
 pip install 'clont[demo]' && clont demo
@@ -86,6 +86,18 @@ CLONT_VSPHERE_PASSWORD=... clont run --once --summary -
 ```
 
 self-signed cert: add `CLONT_VSPHERE_INSECURE=1`, or `CLONT_VSPHERE_CA_BUNDLE=ca.pem`.
+
+your own proxmox ve cluster, same way — a `PVEAuditor` token
+([how](docs/setup-onprem.md#proxmox-ve-instead-of-vcenter)), nothing extra to install:
+
+```sh
+pip install clont
+CLONT_PVE_HOST=pve-1.example.com CLONT_PVE_USER='clont@pve!ro' \
+CLONT_PVE_PASSWORD=... clont run --once --summary -
+```
+
+pve's own ca: `CLONT_PVE_CA_BUNDLE=pve-root-ca.pem` (from `/etc/pve/` on a node), or
+`CLONT_PVE_INSECURE=1`. a port other than 8006: `CLONT_PVE_HOST=host:port`.
 
 your own aws account, no role and no yaml — whatever creds your shell already has
 (profile, sso, env keys, instance role):

@@ -53,6 +53,9 @@ DEFAULT_HOST_CARD = {
     "rack_and_network": Decimal(75),
     "licenses": Decimal(360),  # vsphere per-core subscription, ~32 cores
 }
+# proxmox ve itself is free, a subscription is read off the nodes and never guessed
+DEFAULT_PVE_HOST_CARD = {k: v for k, v in DEFAULT_HOST_CARD.items() if k != "licenses"}
+DEFAULT_CARDS = {"vsphere": DEFAULT_HOST_CARD, "proxmox": DEFAULT_PVE_HOST_CARD}
 
 
 class _Model(BaseModel):
@@ -217,8 +220,8 @@ class OnPremSite(_Model):
 
     @classmethod
     def with_default_card(cls, inventory: InventoryConfig) -> OnPremSite:
-        """a site with no card of its own, priced at DEFAULT_HOST_CARD per host"""
-        site = cls(inventory=inventory, rate_card=RateCard(**DEFAULT_HOST_CARD))
+        """a site with no card of its own, priced at its kind's default card per host"""
+        site = cls(inventory=inventory, rate_card=RateCard(**DEFAULT_CARDS[inventory.kind]))
         site._per_host = True
         return site
 
@@ -281,7 +284,9 @@ class OnPremSite(_Model):
 __all__ = [
     "CAPEX_LINES",
     "COST_LINES",
+    "DEFAULT_CARDS",
     "DEFAULT_HOST_CARD",
+    "DEFAULT_PVE_HOST_CARD",
     "ClusterConfig",
     "InventoryConfig",
     "OnPremSite",

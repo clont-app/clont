@@ -353,6 +353,11 @@ onprem:
 
 - port defaults to 8006. a plain user (`clont@pve`, no `!`) works too, with its
   password — clont then logs in for a ticket, the only non-get it makes.
+- a first look needs no yaml at all: `CLONT_PVE_HOST` (a node, `host:port` if not
+  8006), `CLONT_PVE_USER` (the token id) and `CLONT_PVE_PASSWORD` (its secret) make
+  one site called `proxmox`, priced off a default per-node card with no licence
+  line, and the report says so. `CLONT_PVE_CA_BUNDLE=/etc/pve/pve-root-ca.pem` for
+  pve's own ca, or `CLONT_PVE_INSECURE=1`. ignored once the yaml has `onprem:`.
 - the cluster is one pool, a node on its own is its own. an offline node still
   counts, as a powered-off host.
 - a shared storage (ceph, nfs) is one datastore, `local-lvm` is one per node.

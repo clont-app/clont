@@ -28,6 +28,12 @@
   (the key itself is never kept), priced at the eur list on the pool record. a cluster
   that mixes levels, a lapsed node and a renewal within 30 days are findings.
   `subscription.eur_rate` puts them on the card as its `licenses` line
+- proxmox first run with no yaml: `CLONT_PVE_HOST` / `_USER` / `_PASSWORD` (a
+  PVEAuditor token), priced off a default per-node card with no licence line. sets
+  next to `CLONT_VSPHERE_*`, both make a site. `host:port` works for either
+- `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
+  reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
+  subscriptions show up in the report
 
 ## 0.6.3
 
