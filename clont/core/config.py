@@ -472,13 +472,24 @@ class Config(BaseSettings):
         cycle as a cluster whose nodes map to nothing — which reads like a broken match.
         """
         for name, cluster in self.kubernetes.items():
-            if cluster.priced_by not in self.aws and cluster.priced_by not in self.onprem:
+            if cluster.priced_by not in self.aws and not self._onprem_alias(cluster.priced_by):
                 known = ", ".join(sorted(set(self.aws) | set(self.onprem))) or "none configured"
                 raise ValueError(
                     f"kubernetes.{name}.priced_by={cluster.priced_by!r} names no provider "
                     f"({known}): a cluster is priced through a pool, never on its own"
                 )
         return self
+
+    def _onprem_alias(self, alias: str) -> bool:
+        """a site, or `<site>/<remote>` for one read through pdm"""
+        if alias in self.onprem:
+            return True
+        site, _, remote = alias.partition("/")
+        found = self.onprem.get(site)
+        inventory = found.inventory if found is not None else None
+        return bool(remote) and inventory is not None and inventory.pdm and (
+            not inventory.remotes or remote in inventory.remotes
+        )
 
     @classmethod
     def settings_customise_sources(

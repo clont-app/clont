@@ -58,6 +58,8 @@ from clont.providers.onprem.inventory import DEFAULT_TAG_KEYS
 _HARDWARE = ("hardware_amortization", "hardware_capex")
 # where each backend answers when the config names no port
 DEFAULT_PORTS = {"vsphere": 443, "proxmox": 8006}
+# proxmox datacenter manager's api, when a proxmox site is read through it
+PDM_PORT = 8443
 
 # one 2-socket host a month, a round guess for a site nobody priced yet (env first run)
 # never a measurement: anything priced off it says so in the output
@@ -200,13 +202,20 @@ class InventoryConfig(_Model):
     # proxmox: the cost window's past days put back off each guest's rrd, so the first
     # run has a month to date. false prices the pass's own day only, as vsphere does
     backfill: bool = True
+    # proxmox: `pdm` reads every cluster a proxmox datacenter manager has as a remote,
+    # with one pdm token. `endpoint` is the pdm then, and each remote is a site of its own,
+    # `<site>/<remote>`
+    via: Literal["direct", "pdm"] = "direct"
+    # pdm: the remotes to read, none is every pve remote it has
+    remotes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
     def _port_per_kind(cls, data: object) -> object:
         # the field default is vsphere's, so only proxmox needs filling in
         if isinstance(data, dict) and data.get("kind") == "proxmox" and data.get("port") is None:
-            return {**data, "port": DEFAULT_PORTS["proxmox"]}
+            port = PDM_PORT if data.get("via") == "pdm" else DEFAULT_PORTS["proxmox"]
+            return {**data, "port": port}
         return data
 
     @model_validator(mode="after")
@@ -215,7 +224,21 @@ class InventoryConfig(_Model):
             raise ValueError("inventory.endpoint is empty")
         if bool(self.password) == bool(self.password_env):
             raise ValueError("set exactly one of inventory.password / inventory.password_env")
+        if self.via == "pdm":
+            if self.kind != "proxmox":
+                raise ValueError("inventory.via: pdm reads proxmox clusters, set kind: proxmox")
+            if "!" not in self.username:
+                raise ValueError(
+                    "inventory.username: through pdm clont reads with a pdm api token, "
+                    "`user@realm!name`"
+                )
+        elif self.remotes:
+            raise ValueError("inventory.remotes: only a site read through pdm has remotes")
         return self
+
+    @property
+    def pdm(self) -> bool:
+        return self.via == "pdm"
 
     def secret(self) -> str:
         """The password, read at use time — the env may be filled after load."""
@@ -403,6 +426,14 @@ class OnPremSite(_Model):
         ):
             # a pbs group names a pve vmid, a vsphere guest would never match one
             raise ValueError("backup: a proxmox backup server goes on a proxmox site")
+        if self.backup is not None and self.inventory is not None and self.inventory.pdm and (
+            len(self.inventory.remotes) != 1
+        ):
+            # vmid 100 is in every cluster, a pbs group doesn't say which one it came from
+            raise ValueError(
+                "backup: through pdm every remote is a site, name the one cluster this pbs "
+                "backs up in inventory.remotes"
+            )
         return self
 
 

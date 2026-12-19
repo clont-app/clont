@@ -28,7 +28,7 @@ from clont.providers.aws import organizations
 from clont.providers.aws.owners import OwnerLookup
 from clont.providers.aws.provider import AWSProvider
 from clont.providers.base import Provider
-from clont.providers.onprem.provider import OnPremProvider
+from clont.providers.onprem.provider import OnPremProvider, pdm_remotes
 
 log = get_logger("clont.bootstrap")
 
@@ -138,14 +138,29 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
             # its arrays may be ours too, and nothing says what's on them
             down.append(alias)
             continue
-        provider = OnPremProvider(alias, site)
-        try:
-            provider.authenticate()
-        except Exception as exc:  # noqa: BLE001 - isolate one bad site
-            log.warning("skipping onprem site %s: %s", alias, exc)
-            down.append(alias)
-            continue
-        providers.append(provider)
+        members: list[tuple[str, str | None]] = [(alias, None)]
+        if site.inventory.pdm:
+            try:
+                names = pdm_remotes(site.inventory)
+            except Exception as exc:  # noqa: BLE001 - isolate one bad site
+                log.warning("skipping onprem site %s: pdm not read: %s", alias, exc)
+                down.append(alias)
+                continue
+            if not names:
+                log.warning("skipping onprem site %s: pdm has no pve remote to read", alias)
+                down.append(alias)
+                continue
+            # vmid 100 is in every cluster, each remote is a site of its own
+            members = [(f"{alias}/{name}", name) for name in names]
+        for name, remote in members:
+            provider = OnPremProvider(name, site, remote=remote)
+            try:
+                provider.authenticate()
+            except Exception as exc:  # noqa: BLE001 - isolate one bad site
+                log.warning("skipping onprem site %s: %s", name, exc)
+                down.append(name)
+                continue
+            providers.append(provider)
     _link_peers(providers, down)
     return providers
 

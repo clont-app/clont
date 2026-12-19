@@ -142,23 +142,25 @@ class ProxmoxInventory:
 
     def connect(self) -> None:
         self._ssl = self._ssl_context()
-        if self.token:
-            self._headers = {"Authorization": f"PVEAPIToken={self._user}={self._password}"}
-        else:
-            found = self._call(
-                "POST", "/access/ticket", form={"username": self._user, "password": self._password}
-            )
-            ticket = _text(found.get("ticket")) if isinstance(found, dict) else ""
-            if not ticket:
-                raise ConfigError(f"{self.endpoint}: login as {self._user} returned no ticket")
-            self._headers = {
-                "Cookie": f"PVEAuthCookie={ticket}",
-                "CSRFPreventionToken": _text(found.get("CSRFPreventionToken")),
-            }
+        self._headers = self._login()
         self._connected = True
         self._status = _rows(self.get("/cluster/status"))
         self.instance_uuid = _cluster_id(self._status)
         log.debug("connected to %s (%s)", self.endpoint, self.instance_uuid)
+
+    def _login(self) -> dict[str, str]:
+        if self.token:
+            return {"Authorization": f"PVEAPIToken={self._user}={self._password}"}
+        found = self._call(
+            "POST", "/access/ticket", form={"username": self._user, "password": self._password}
+        )
+        ticket = _text(found.get("ticket")) if isinstance(found, dict) else ""
+        if not ticket:
+            raise ConfigError(f"{self.endpoint}: login as {self._user} returned no ticket")
+        return {
+            "Cookie": f"PVEAuthCookie={ticket}",
+            "CSRFPreventionToken": _text(found.get("CSRFPreventionToken")),
+        }
 
     def close(self) -> None:
         # a ticket is not a server session, nothing to log out of
@@ -923,8 +925,10 @@ class ProxmoxInventory:
         vcpu, cpu_limit, unbounded = _guest_cpu(kind, config, row)
         ram = _int(row.get("maxmem"))
         # both ride on the cluster resource row, no extra call. the config carries the same
-        # tags, the row is used so a guest on an offline node still has its owner
+        # tags, the row is used so a guest on an offline node still has its owner. a row
+        # with no tag field at all (pdm's) takes the config's
         pool = _text(row.get("pool")) or None
+        tags = row.get("tags") if "tags" in row else config.get("tags")
         return Vm(
             uid=uid,
             name=_text(row.get("name")) or uid,
@@ -939,7 +943,7 @@ class ProxmoxInventory:
             bios_uuid=_smbios_uuid(config.get("smbios1")),
             snapshots=snapshots,
             datastores=tuple(sorted(stores)),
-            tags=owner_tags(row.get("tags"), self._tag_keys, pool),
+            tags=owner_tags(tags, self._tag_keys, pool),
             pool=pool,
             created=_meta_ctime(config.get("meta")),
             cpu_limit=cpu_limit,

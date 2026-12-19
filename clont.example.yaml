@@ -71,6 +71,9 @@ aws:
 #       browse: true               # datastore gc, needs Datastore.Browse; false = no browse tasks
 #       cns_clusters: {}           # cns cluster id -> `kubernetes:` name, the proof cns-leftover needs
 #       # tag_keys: [owner, team, env, cost-center]   # proxmox: `owner-alice` -> owner=alice
+#       # via: pdm                 # proxmox: read through a datacenter manager, port 8443,
+#       #                          # ResourceAuditor on /resource, each remote is `dc1/<remote>`
+#       # remotes: [lab-pve]       # via pdm: the remotes to read, unset = every pve remote
 #       # ca_bundle: /etc/clont/vcenter-ca.pem   # a private ca, instead of turning tls off
 #     rate_card:
 #       power_and_cooling: 3400    # or measured per chassis, later

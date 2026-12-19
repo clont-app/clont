@@ -572,6 +572,41 @@ finops:
   required_tags: [squad, pool]    # showback per squad and per pool, untagged named
 ```
 
+**several clusters, or a datacenter manager.** every cluster can be its own
+`onprem:` site, with its own token. a proxmox datacenter manager (1.2 or later)
+does it with one: clont reads every pve remote it manages through it, still only
+gets. on the pdm, in its access control: a user `clont@pdm`, an api token `ro` for
+it, and the `ResourceAuditor` role on `/resource` (propagate) for the user and for
+the token. pdm reads each cluster with the token its remote was added with, clont
+needs nothing more of that one than `PVEAuditor`.
+
+```yaml
+onprem:
+  lab:
+    inventory:
+      kind: proxmox
+      via: pdm
+      endpoint: pdm.lab.local          # port 8443
+      username: clont@pdm!ro           # a token, pdm takes no password login here
+      password_env: LAB_PDM_TOKEN
+      ca_bundle: /path/to/pdm-ca.pem
+      # remotes: [lab-pve]             # unset, every pve remote pdm has
+    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}
+```
+
+- each remote is a site of its own, `lab/<remote>`: vmid 100 is in every cluster.
+  it has the same pool, id and prices as reading that cluster directly, and the
+  site's `clusters.<name>` cards go by cluster name as before. a remote added to pdm
+  later is read from the next start. a kubernetes cluster says `priced_by: lab/<remote>`.
+- the rrd is pdm's own: usage, the past days and the traffic meter reach back to when
+  the remote was added to pdm.
+- pdm doesn't pass a node's report, a storage's volume list or the storage config
+  through: a thin disk bills its size, ceph says no copies, a shared storage isn't
+  matched with a peer's, and no leftover volume is judged (each storage says why).
+  `unused-disk` and the rest work.
+- a `backup:` block needs `remotes:` with the one cluster that pbs backs up: a pbs
+  group names a vmid, not a cluster.
+
 ## both aws and your own iron
 
 one release handles both. `aws:`, `onprem:` and `kubernetes:` are independent

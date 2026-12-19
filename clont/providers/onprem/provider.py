@@ -11,6 +11,8 @@ The mapping that makes on-prem fit a cloud-shaped interface:
 
 On proxmox (`kind: proxmox`) the same table holds: `account_id` is a uuid derived from the
 cluster name and its nodes, and the one pool is the cluster, or the node standing alone.
+Read through a datacenter manager (`via: pdm`), every pve remote is a provider of its own,
+`<site>/<remote>`, with the same id and pool as read directly: `pdm_remotes` names them.
 
 It carries the whole site config, rate cards included, the same way `AWSProvider.cur`
 carries a billing location: the collector gets handed a provider and nothing else, so
@@ -48,6 +50,8 @@ from clont.finops.onprem.config import BackupConfig, InventoryConfig, OnPremSite
 from clont.providers.onprem.history import Rebuilt
 from clont.providers.onprem.inventory import SiteInventory
 from clont.providers.onprem.pbs import BackupSite, PbsReader
+from clont.providers.onprem.pdm import ROLE as PDM_ROLE
+from clont.providers.onprem.pdm import PdmRemote
 from clont.providers.onprem.proxmox import ROLE as PROXMOX_ROLE
 from clont.providers.onprem.proxmox import ProxmoxInventory
 from clont.providers.onprem.vsphere import BROWSE_GRANT, VsphereInventory
@@ -65,6 +69,30 @@ INVENTORY = "inventory"
 Session = VsphereInventory | ProxmoxInventory
 
 
+def pdm_remotes(config: InventoryConfig) -> list[str]:
+    """the remotes a site read through pdm is: every pve remote pdm has, or the ones
+    `inventory.remotes` names that it has"""
+    reader = PdmRemote(
+        config.endpoint,
+        config.username,
+        config.secret(),
+        remote="",
+        port=config.port,
+        verify_ssl=config.verify_ssl,
+        ca_bundle=config.ca_bundle,
+    )
+    try:
+        found = reader.remotes()
+    finally:
+        reader.close()
+    if not config.remotes:
+        return found
+    missing = [name for name in config.remotes if name not in found]
+    if missing:
+        log.warning("pdm at %s has no pve remote %s", config.endpoint, ", ".join(missing))
+    return [name for name in config.remotes if name in found]
+
+
 class OnPremProvider:
     cloud = Cloud.ONPREM
 
@@ -73,12 +101,17 @@ class OnPremProvider:
         alias: str,
         site: OnPremSite,
         *,
+        remote: str | None = None,
         pass_ttl_seconds: float = PASS_TTL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if site.inventory is None:
             raise ConfigError(f"onprem.{alias} has no inventory block, nothing to read")
+        if site.inventory.pdm and not remote:
+            raise ConfigError(f"onprem.{alias} is read through pdm, one remote a provider")
         self.alias = alias
+        # the pdm remote this provider is, none when it reads the cluster directly
+        self.remote = remote
         self.account_id: str | None = None  # backend's own id, set in authenticate()
         self._site = site
         self._config: InventoryConfig = site.inventory
@@ -367,6 +400,8 @@ class OnPremProvider:
         return []
 
     def _role_hint(self) -> str:
+        if self._config.pdm:
+            return f"the {PDM_ROLE} role on /resource (propagate), for the user and its token"
         if self._config.kind == "proxmox":
             # a token made with --privsep 1 holds none of its user's grants
             return f"the {PROXMOX_ROLE} role on / (propagate), or a token with --privsep 0"
@@ -374,7 +409,9 @@ class OnPremProvider:
 
     def _session(self) -> Session:
         if self._config.kind == "proxmox":
-            return ProxmoxInventory(
+            kind = PdmRemote if self._config.pdm else ProxmoxInventory
+            extra = {"remote": self.remote} if self._config.pdm else {}
+            return kind(
                 self._config.endpoint,
                 self._config.username,
                 self._config.secret(),
@@ -384,6 +421,7 @@ class OnPremProvider:
                 tag_keys=self._config.tag_keys,
                 reports=self._reports,
                 report_max_age=REPORT_MAX_AGE_SECONDS,
+                **extra,
             )
         if self._config.kind != "vsphere":
             raise ConfigError(f"unsupported on-prem inventory kind {self._config.kind!r}")

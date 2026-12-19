@@ -57,6 +57,13 @@
   call. pve counts every byte on the guest's nics, the bridge neighbours too: a meter,
   not an egress bill. `network.price_in_gib` / `price_out_gib` make it a `network` spend
   line per guest a day, on top of the card. `network.meter: false` turns it off
+- proxmox datacenter manager as the source: `inventory.via: pdm` reads every pve
+  remote a pdm 1.2 manages with one pdm token (`ResourceAuditor` on `/resource`), each
+  remote a site of its own (`<site>/<remote>`, `inventory.remotes` picks some) with the
+  same pool, id and prices as read directly. pdm's own rrd (rows stamped with their
+  slot's start, the open slot listed, renamed fields) and its flags (json bools) are put
+  back the way pve hands them out. what pdm doesn't pass through (node report, volume
+  lists, storage config) leaves thin fill and leftover volumes out, and says so
 - proxmox backup server: `backup:` on a proxmox site reads a pbs with its own
   `DatastoreAudit` token. each guest's backups ride on its cost record (count, logical
   size, newest); with `backup.rate_card` the box is split over them, a datastore's used
