@@ -246,6 +246,51 @@ class SubscriptionConfig(_Model):
         return getattr(self, level)
 
 
+class BackupConfig(_Model):
+    """proxmox backup server: where it is, its own read-only token (`DatastoreAudit` on
+    `/datastore`), and what the box costs a month, if clont should split that over the
+    guests it keeps backups of. no card, the backups are metered and priced nowhere"""
+
+    kind: Literal["pbs"] = "pbs"
+    endpoint: str
+    username: str                          # `clont@pbs!ro` is a token
+    password: str | None = None            # or the token secret
+    password_env: str | None = None
+    port: int = Field(default=8007, gt=0, lt=65536)
+    verify_ssl: bool = True
+    ca_bundle: str | None = None
+    # only these datastores, every one the token sees when empty
+    datastores: list[str] = Field(default_factory=list)
+    # a pbs several clusters back up to keeps one namespace each: this site's. the split
+    # still counts every group, the free space is then the site's without one
+    namespaces: list[str] = Field(default_factory=list)
+    rate_card: RateCard | None = None
+
+    @model_validator(mode="after")
+    def _sound(self) -> BackupConfig:
+        if not self.endpoint.strip():
+            raise ValueError("backup.endpoint is empty")
+        if (self.password is None) == (self.password_env is None):
+            raise ValueError("backup: set exactly one of password and password_env")
+        if self.rate_card is not None:
+            try:
+                pool_monthly(self.rate_card.lines())
+            except ConfigError as exc:
+                raise ValueError(f"backup.rate_card: {exc}") from None
+        return self
+
+    def secret(self) -> str:
+        if self.password is not None:
+            return self.password
+        value = os.environ.get(self.password_env or "", "")
+        if not value:
+            raise ConfigError(f"{self.password_env} is not set, no pbs password")
+        return value
+
+    def monthly(self) -> Decimal | None:
+        return pool_monthly(self.rate_card.lines()) if self.rate_card is not None else None
+
+
 class NetworkConfig(_Model):
     """proxmox: each guest's traffic a day off its rrd, and what a GiB of it costs, if
     anything. pve counts every byte on its nics, neighbours on the bridge too"""
@@ -274,6 +319,7 @@ class OnPremSite(_Model):
     clusters: dict[str, ClusterConfig] = Field(default_factory=dict)
     subscription: SubscriptionConfig = Field(default_factory=SubscriptionConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
+    backup: BackupConfig | None = None
     # set only by `with_default_card`, never from yaml: rate_card is one host's guess
     _per_host: bool = PrivateAttr(default=False)
 
@@ -352,6 +398,11 @@ class OnPremSite(_Model):
                     pool_monthly(card)
                 except ConfigError as exc:
                     raise ValueError(f"{where}, node {node!r}: {exc}") from None
+        if self.backup is not None and self.inventory is not None and (
+            self.inventory.kind != "proxmox"
+        ):
+            # a pbs group names a pve vmid, a vsphere guest would never match one
+            raise ValueError("backup: a proxmox backup server goes on a proxmox site")
         return self
 
 
@@ -362,6 +413,7 @@ __all__ = [
     "DEFAULT_CARDS",
     "DEFAULT_HOST_CARD",
     "DEFAULT_PVE_HOST_CARD",
+    "BackupConfig",
     "ClusterConfig",
     "InventoryConfig",
     "NetworkConfig",

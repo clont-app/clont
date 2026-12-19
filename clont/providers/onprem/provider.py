@@ -44,9 +44,10 @@ from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
 from clont.core.models import Cloud
 from clont.finops.guests import GuestStorage
-from clont.finops.onprem.config import InventoryConfig, OnPremSite
+from clont.finops.onprem.config import BackupConfig, InventoryConfig, OnPremSite
 from clont.providers.onprem.history import Rebuilt
 from clont.providers.onprem.inventory import SiteInventory
+from clont.providers.onprem.pbs import BackupSite, PbsReader
 from clont.providers.onprem.proxmox import ROLE as PROXMOX_ROLE
 from clont.providers.onprem.proxmox import ProxmoxInventory
 from clont.providers.onprem.vsphere import BROWSE_GRANT, VsphereInventory
@@ -57,6 +58,8 @@ PASS_TTL_SECONDS = 300
 # a proxmox node report is seconds of work on the node. a pass that only bills reuses one
 # this old, a thin disk's fill moves slowly. the waste pass always reads it fresh
 REPORT_MAX_AGE_SECONDS = 6 * 3600
+# backups land once or twice a day, a pbs read this old is still the picture
+BACKUP_MAX_AGE_SECONDS = 6 * 3600
 INVENTORY = "inventory"
 
 Session = VsphereInventory | ProxmoxInventory
@@ -101,6 +104,8 @@ class OnPremProvider:
         self._browse_checked = False
         self._browse_skip: frozenset[str] = frozenset()
         self._browse_off = False
+        # the pbs read and when, shared by both passes
+        self._backups: tuple[float, BackupSite] | None = None
         # the clone events failed once, warned, not asked again this run
         self._clones_off = False
         # same for cns
@@ -171,6 +176,34 @@ class OnPremProvider:
         self._browsed = (now, site)
         self._last = (now, site)
         return site
+
+    def backups(self) -> BackupSite | None:
+        """the site's backup server, every group in it. none when the site names none, or
+        the read failed and none came back before: backups are extra, the pass bills"""
+        config = self._site.backup
+        if config is None:
+            return None
+        if self._backups is not None and self._clock() - self._backups[0] < BACKUP_MAX_AGE_SECONDS:
+            return self._backups[1]
+        try:
+            with self._pbs_reader(config) as reader:
+                found = reader.read()
+        except Exception as exc:  # noqa: BLE001 - a backup server down is not the site down
+            log.warning("%s: backup server %s not read: %s", self.alias, config.endpoint, exc)
+            return self._backups[1] if self._backups is not None else None
+        self._backups = (self._clock(), found)
+        return found
+
+    def _pbs_reader(self, config: BackupConfig) -> PbsReader:
+        return PbsReader(
+            config.endpoint,
+            config.username,
+            config.secret(),
+            port=config.port,
+            verify_ssl=config.verify_ssl,
+            ca_bundle=config.ca_bundle,
+            datastores=config.datastores,
+        )
 
     def history(self, days: list[date]) -> Rebuilt | None:
         """`days` rebuilt off proxmox's rrd so the first run already has a month to date,

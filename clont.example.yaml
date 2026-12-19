@@ -96,6 +96,11 @@ aws:
 #       meter: true                # every byte on its nics, the bridge neighbours too
 #       price_out_gib: 0           # set, a `network` line per guest a day, on top of the card
 #       price_in_gib: 0            # price only what the card doesn't pay, a transit bill
+#     backup:                      # proxmox backup server, its own read-only token
+#       endpoint: pbs.lab.local    # DatastoreAudit on /datastore, user and token
+#       username: clont@pbs!ro
+#       password_env: CLONT_PBS_TOKEN
+#       rate_card: {hardware_capex: 24000, lifetime_months: 60}   # optional, split by logical size
 
 # Kubernetes. Not a provider: a cluster is a *source*, priced through a pool that
 # already exists. priced_by names a site under `onprem:` (its vms) or an account

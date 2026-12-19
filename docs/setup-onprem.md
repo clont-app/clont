@@ -421,6 +421,47 @@ onprem:
         price_out_gib: 0.02     # in the card's currency
         price_in_gib: 0
   ```
+- a proxmox backup server is read with its own read-only token: every datastore's
+  size and every backup group in it, what each guest keeps there (`backup_snapshots`,
+  `backup_logical_gib`, `backup_newest` on its cost record). give the box a card and
+  it is split over the guests: each datastore's share of the capacity, its used part
+  over its groups by logical size (every snapshot's size, summed, what it would take
+  without dedup), its free part a `headroom` line. no chunk is any one backup's, so
+  that split is the one a dedup store has. a group no guest here or at a peer `onprem:`
+  site has is `orphan-backup` once its newest snapshot is a week old
+  (`onprem_backup_orphan_days`); a vmid pve gave a new guest after the old one's last
+  backup is one too, the backups' notes name the old guest. its price is the most
+  removing it gives back: pbs's gc frees only the chunks no other backup shares.
+
+  the token: `DatastoreAudit` on `/datastore`, for the user and for its token (a pbs
+  token can do only what both have). it lists snapshots and sizes and can't read a
+  backup or remove one:
+
+  ```bash
+  proxmox-backup-manager user create clont@pbs
+  proxmox-backup-manager user generate-token clont@pbs ro
+  proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id clont@pbs
+  proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id 'clont@pbs!ro'
+  ```
+
+  ```yaml
+  onprem:
+    lab:
+      backup:
+        endpoint: pbs.lab.local     # port 8007
+        username: clont@pbs!ro
+        password_env: CLONT_PBS_TOKEN
+        rate_card:                  # optional: no card, the sizes are metered only
+          hardware_capex: 24000
+          lifetime_months: 60
+          power_and_cooling: 80
+        # namespaces: [lab]         # a pbs several clusters share, this site's part
+  ```
+
+  a pbs that several clusters back up to keeps each in its own namespace: name this
+  site's, and its groups are its own while the split still counts every group. the
+  free space is then the line of the site that names none. a pbs that can't be read is
+  a warning, the pass bills without it.
 - an lxc is billed on its `cores`. one with only a `cpulimit` is billed on that
   fraction (1.5 cores). one with neither may use every core of its node and holds
   none, so it is billed on its p95 cores once measured, and on ram and disk only

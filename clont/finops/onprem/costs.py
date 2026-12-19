@@ -46,11 +46,12 @@ from clont.core.logging import get_logger
 from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.core.registry import register
 from clont.finops.models import CostRecord, Recommendation
-from clont.finops.onprem import subscription
+from clont.finops.onprem import backups, subscription
 from clont.finops.onprem.rates import HOURS_PER_MONTH, allocate, node_rates
 from clont.providers.onprem.history import Rebuilt, Traffic
 from clont.providers.onprem.inventory import Pool, SiteInventory, vm_place
 from clont.providers.onprem.metrics import Usage
+from clont.providers.onprem.pbs import BackupSite
 from clont.providers.onprem.provider import OnPremProvider
 
 log = get_logger("clont.finops.onprem")
@@ -60,6 +61,7 @@ _SERVICE = "onprem"
 _VM = "vm"
 _HEADROOM = "headroom"
 _NETWORK = "network"
+_BACKUP = "backup"
 # the month the rates are quoted against, so a day is this share of it
 _DAY_SHARE = Decimal(24) / Decimal(HOURS_PER_MONTH)
 _CENT = Decimal("0.01")
@@ -76,11 +78,13 @@ class OnPremCostCollector:
     def __init__(self, provider: OnPremProvider, tuning=None) -> None:
         self._provider = provider
         self._required = tuple(getattr(tuning, "required_tags", None) or ())
+        self._kept: BackupSite | None = None
 
     def collect(self, period: Period) -> list[CostRecord]:
         site = self._provider.inventory()
         built = self._history(period)
         traffic = built.traffic if built is not None else {}
+        self._kept = self._read_backups()
         day = period.end
         records: list[CostRecord] = []
         failed: list[str] = []
@@ -95,9 +99,103 @@ class OnPremCostCollector:
                 failed.append(pool.key)
         if failed and not records:
             raise ConfigError(f"no pool could be priced: {', '.join(failed)}")
+        records.extend(self._backup_records(site, day))
         self._log_leftovers(site)
         self._log_cpu_rule(site)
         return records + self._past(period, built)
+
+    def _read_backups(self) -> BackupSite | None:
+        ask = getattr(self._provider, "backups", None)
+        return ask() if callable(ask) else None
+
+    def _backup_config(self):
+        return getattr(self._provider.site, "backup", None)
+
+    def _backup_records(self, site: SiteInventory, day: date, source: str | None = None):
+        """each group's share of the backup server's card that day, and each store's free
+        part. nothing without a card: then the sizes ride on the guests' records only"""
+        config = self._backup_config()
+        kept = self._kept
+        monthly = config.monthly() if config is not None else None
+        if kept is None or monthly is None:
+            return []
+        until = backups.end_of(day)
+        when = Period(start=day, end=day)
+        placed = {vm.uid: (pool, vm) for pool in site.pools for vm in pool.vms}
+        labels = {uid: label for pool in site.pools for uid, label in pool.labels().items()}
+        records: list[CostRecord] = []
+        for part in backups.split(kept, monthly, until):
+            store = part.store
+            for group in store.groups:
+                share = part.groups.get(group.key)
+                if share is None or not backups.mine(group, config.namespaces):
+                    continue
+                found = placed.get(group.guest_uid or "")
+                dims = {
+                    "pool_kind": "backup",
+                    "backup_server": kept.endpoint,
+                    "backup_store": store.name,
+                    "backup_group": f"{group.kind}/{group.id}",
+                } | _backup_dimensions([group], until)
+                if group.ns:
+                    dims["backup_ns"] = group.ns
+                if source:
+                    dims["source"] = source
+                if found is not None:
+                    pool, vm = found
+                    resource = CloudResource(
+                        cloud=Cloud.ONPREM, service=_BACKUP, resource_id=labels[vm.uid],
+                        region=pool.key, alias=self._provider.alias, tags=vm.tags or (),
+                        place=vm_place(vm, pool),
+                    )
+                    dims |= {"cluster": pool.key, "host": vm.host or "", "moref": vm.uid}
+                    tags = record_tags(vm.tags, self._required)
+                else:
+                    resource = CloudResource(
+                        cloud=Cloud.ONPREM, service=_BACKUP, resource_id=group.key,
+                        region=f"pbs/{store.name}", alias=self._provider.alias,
+                    )
+                    # not a guest of this site: gone, or another site's. waste tells which
+                    dims |= {
+                        "cluster": f"pbs/{store.name}",
+                        "guest": "not-here" if group.guest_uid else "host",
+                    }
+                    tags = record_tags(None, self._required)
+                records.append(
+                    CostRecord(
+                        cloud=str(Cloud.ONPREM), service=_BACKUP, period=when,
+                        alias=self._provider.alias, cost=self._day_cost(float(share)),
+                        resource=resource, tags=tags, dimensions=dims,
+                    )
+                )
+            if config.namespaces:
+                # the free space is the box's owner's, the site without a namespace
+                continue
+            used = store.used_gib
+            records.append(
+                CostRecord(
+                    cloud=str(Cloud.ONPREM), service=_HEADROOM, period=when,
+                    alias=self._provider.alias, cost=self._day_cost(float(part.free_monthly)),
+                    dimensions={
+                        "cluster": f"pbs/{store.name}",
+                        "pool_kind": "backup",
+                        "backup_server": kept.endpoint,
+                        "backup_store": store.name,
+                        "pool_monthly": _num(part.monthly),
+                        "headroom_monthly": _num(part.free_monthly),
+                        "total_gib": _num(store.total_gib),
+                        "used_gib": _num(used),
+                        "avail_gib": _num(store.avail_gib),
+                        "logical_gib": _num(part.logical_gib),
+                        # what dedup and compression buy: logical over what it takes
+                        "dedup": _num(part.logical_gib / used) if used > 0 else "",
+                        "groups": str(len(part.groups)),
+                        "full_on": store.full_on.isoformat() if store.full_on else "",
+                    }
+                    | ({"source": source} if source else {}),
+                )
+            )
+        return records
 
     def _history(self, period: Period) -> Rebuilt | None:
         """the window off the rrd where the site keeps one: its days before the pass put
@@ -128,6 +226,7 @@ class OnPremCostCollector:
                 except ConfigError as exc:
                     log.debug("%s: pool %s on %s not priced: %s", self._provider.alias,
                               pool.key, day, exc)
+            records.extend(self._backup_records(site, day, source="rrd"))
         if past:
             log.info(
                 "%s: %d past day(s) priced off the rrd, %s to %s",
@@ -218,6 +317,7 @@ class OnPremCostCollector:
                 | ({"replicated_to": ",".join(vm.replicas)} if vm.replicas else {})
                 | _node_rate_dimensions(result, vm.host)
                 | _traffic_dimensions((traffic or {}).get(vm.uid))
+                | self._guest_backup_dimensions(vm.uid, day)
                 | _measured_dimensions(measured.get(vm.uid), result["vms"][vm.uid])
                 | _cpu_dimensions(vm, measured.get(vm.uid)),
             )
@@ -250,6 +350,15 @@ class OnPremCostCollector:
             )
         )
         return records + self._network_records(pool, when, shared, traffic)
+
+    def _guest_backup_dimensions(self, uid: str, day: date) -> dict[str, str]:
+        """what this guest keeps on the backup server by the end of `day`, if anything"""
+        kept = getattr(self, "_kept", None)
+        config = self._backup_config()
+        if kept is None or config is None:
+            return {}
+        groups = backups.guest_backups(kept, config.namespaces).get(uid)
+        return _backup_dimensions(groups, backups.end_of(day)) if groups else {}
 
     def _network_records(
         self, pool: Pool, when: Period, shared: dict[str, str], traffic: dict[str, Traffic] | None
@@ -403,6 +512,18 @@ def _node_dimensions(result: dict) -> dict[str, str]:
         "node_rate_ram_gib_hour": each(lambda node: node["rates"]["ram_gib_hour"]),
         "node_overcommit_vcpu": each(lambda node: node["overcommit"]["vcpu"]),
         "node_cards_unplaced": ",".join(result["folded"]),
+    }
+
+
+def _backup_dimensions(groups, until) -> dict[str, str]:
+    """a guest's backups by `until`: how many, their logical size, the newest"""
+    kept = [snap for group in groups for snap in group.kept(until)]
+    if not kept:
+        return {}
+    return {
+        "backup_snapshots": str(len(kept)),
+        "backup_logical_gib": _num(sum((g.logical_gib(until) for g in groups), Decimal(0))),
+        "backup_newest": max(snap.time for snap in kept).date().isoformat(),
     }
 
 

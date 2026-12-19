@@ -358,6 +358,9 @@ class FinOpsConfig(_Model):
     # datastore paths never called garbage, the on-prem `clont:keep`. `[ds] folder/` or
     # `folder/` on any datastore, globs allowed
     onprem_gc_keep: list[str] = Field(default_factory=list)
+    # pbs: a gone guest's backups are often kept a while on purpose, so its group is
+    # judged once its newest backup is this old. 0 judges it at once
+    onprem_backup_orphan_days: float = Field(default=7.0, ge=0)
 
     # Kubernetes: what a cluster holds and never asked for — the savings floor and the
     # rightsize headroom above are shared on purpose, a node is a vm in another spelling

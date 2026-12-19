@@ -1,7 +1,9 @@
-"""a made-up proxmox ve cluster: three nodes, ceph and local lvm-thin, some waste on each
+"""a made-up proxmox ve cluster: three nodes, ceph and local lvm-thin, some waste on each,
+and a proxmox backup server it backs up to
 
-answered as canned pve 9 api replies to the real reader, so the waste and cost passes see
-what they would see from a PVEAuditor token on a live cluster
+answered as canned pve 9 and pbs 4 api replies to the real readers, so the waste and cost
+passes see what they would see from a PVEAuditor token on a live cluster and a
+DatastoreAudit one on its pbs
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from clont.finops.onprem.config import InventoryConfig, OnPremSite
+from clont.finops.onprem.config import BackupConfig, InventoryConfig, OnPremSite
+from clont.providers.onprem.pbs import PbsReader
 from clont.providers.onprem.provider import OnPremProvider
 from clont.providers.onprem.proxmox import ProxmoxInventory
 
@@ -107,6 +110,17 @@ LEFTOVER_AGE_DAYS = 45
 LOCAL_LVM_GIB = 1800
 CEPH_GIB = 12000
 
+PBS = "pbs.demo.invalid"
+PBS_STORE = "backups"
+PBS_GIB = (6000, 2100)  # total, used
+PBS_CARD = {"hardware_capex": 24000, "lifetime_months": 60, "power_and_cooling": 80}
+PBS_KEEP_DAYS = 14
+# backed up nightly at 01:00: vmid -> logical gib a snapshot. a vm's is its whole disk, an
+# lxc's the files in its archive
+BACKED_UP = {100: 80, 110: 900, 200: 1.5}
+# backups of a guest long gone: vmid, name, gib, snapshots, newest days ago
+GONE_BACKUP = (150, "app-old", 120, 5, 30)
+
 
 def _volid(guest: _Guest, storage: str, index: int) -> str:
     if guest.kind == "lxc":
@@ -179,7 +193,7 @@ def _rrd(guest: _Guest, maxcpu: float, now: float) -> list[dict]:
                 diskwrite=rng.uniform(1e3, 1e5),
             )
         rows.append(row)
-    rows.append({"time": int(now)})  # the slot being filled, no data yet
+    rows.append({"time": int(now)})  # a slot the rrd holds nothing for, time alone
     return rows
 
 
@@ -316,6 +330,8 @@ def api(now: float | None = None) -> dict[str, Any]:
             _storage("local-lvm", "lvmthin", "images,rootdir", LOCAL_LVM_GIB,
                      _local_used(name) * 0.7),
             _storage("ceph", "rbd", "images,rootdir", CEPH_GIB, 3600, shared=1),
+            # the pbs as pve mounts it: backups only, never a guest's disk
+            _storage("pbs", "pbs", "backup", PBS_GIB[0], PBS_GIB[1], shared=1),
         ]
         # PVEAuditor: a content list holds isos and templates, never a guest volume
         for sid in ("local-lvm", "ceph"):
@@ -330,6 +346,8 @@ def api(now: float | None = None) -> dict[str, Any]:
          "content": "images,rootdir"},
         {"storage": "ceph", "type": "rbd", "pool": "rbd", "shared": 1, "krbd": 0,
          "content": "images,rootdir"},
+        {"storage": "pbs", "type": "pbs", "server": PBS, "datastore": PBS_STORE,
+         "username": "pve-backup@pbs!pve", "content": "backup"},
     ]
     data["/cluster/replication"] = []
     # a hyperconverged ceph, three copies: pve's rbd storage already reports what is
@@ -385,11 +403,75 @@ def api(now: float | None = None) -> dict[str, Any]:
 
     # PVEAuditor on / with propagate: the same audit privileges on every path asked
     audit = {"VM.Audit": 1, "Datastore.Audit": 1, "Sys.Audit": 1, "SDN.Audit": 1}
-    paths = ["/", "/vms", "/storage/local", "/storage/local-lvm", "/storage/ceph"]
+    paths = ["/", "/vms", "/storage/local", "/storage/local-lvm", "/storage/ceph",
+             "/storage/pbs"]
     paths += [f"/vms/{g.vmid}" for g in GUESTS]
     paths += [f"/vms/{name.split('-')[1]}" for name in LEFTOVERS]
     data["/access/permissions"] = {p: dict(audit) for p in paths}
     return data
+
+
+def _pbs_snapshot(when: float, gib: float, name: str, *, protected: bool = False) -> dict:
+    size = int(gib * GIB)
+    # a vm's disk is a fixed index, its size the whole image; pbs sums the files
+    return {"backup-time": int(when), "size": size + 4096, "protected": protected,
+            "comment": name, "owner": "pve-backup@pbs!pve", "verification": {"state": "ok"},
+            "files": [{"filename": "drive-scsi0.img.fidx", "size": size, "crypt-mode": "none"},
+                      {"filename": "index.json.blob", "size": 4096, "crypt-mode": "none"}]}
+
+
+def pbs_api(now: float | None = None) -> dict[str, Any]:
+    """path -> the `data` member pbs 4 answers it with, for a DatastoreAudit token"""
+    now = time.time() if now is None else now
+    nightly = datetime.fromtimestamp(now, UTC).replace(hour=1, minute=0, second=0,
+                                                       microsecond=0).timestamp()
+    if nightly > now:
+        nightly -= 86400
+    names = {g.vmid: g for g in GUESTS}
+    snaps = []
+    for vmid, gib in BACKED_UP.items():
+        guest = names[vmid]
+        for day in range(PBS_KEEP_DAYS):
+            row = _pbs_snapshot(nightly - day * 86400, gib, guest.name,
+                                protected=guest.snapshot is not None and day == PBS_KEEP_DAYS - 1)
+            snaps.append({"backup-type": "ct" if guest.kind == "lxc" else "vm",
+                          "backup-id": str(vmid)} | row)
+    vmid, name, gib, count, newest = GONE_BACKUP
+    for i in range(count):
+        snaps.append({"backup-type": "vm", "backup-id": str(vmid)}
+                     | _pbs_snapshot(nightly - (newest + 7 * i) * 86400, gib, name))
+    total, used = (g * GIB for g in PBS_GIB)
+    status = {"total": total, "used": used, "avail": total - used, "backend-type": "filesystem"}
+    base = f"/admin/datastore/{PBS_STORE}"
+    return {
+        "/admin/datastore": [{"store": PBS_STORE, "comment": None, "backend-type": "filesystem",
+                              "mount-status": "nonremovable"}],
+        "/status/datastore-usage": [
+            {"store": PBS_STORE, **status, "history-start": int(now) - 30 * 86400,
+             "history-delta": 1800, "mount-status": "nonremovable",
+             "estimated-full-date": int(now) + 400 * 86400}
+        ],
+        f"{base}/status": status,
+        f"{base}/namespace": [{"ns": ""}],
+        f"{base}/snapshots": snaps,
+    }
+
+
+class DemoPbs(PbsReader):
+    """the real pbs reader, its one network call answered from `pbs_api()`"""
+
+    def __init__(self, *args: Any, data: dict[str, Any] | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._data = pbs_api() if data is None else data
+        self.missed: list[str] = []
+
+    def _fetch(self, request: urllib.request.Request) -> Any:
+        url = urllib.parse.urlsplit(request.full_url)
+        path = url.path.removeprefix("/api2/json")
+        if request.get_method() != "GET" or path not in self._data:
+            self.missed.append(f"{request.get_method()} {path}")
+            raise urllib.error.HTTPError(request.full_url, 400, "not in the demo", {}, None)
+        return {"data": json.loads(json.dumps(self._data[path]))}
 
 
 class DemoSession(ProxmoxInventory):
@@ -417,6 +499,8 @@ def config() -> OnPremSite:
             kind="proxmox", endpoint="pve.demo.invalid", username=TOKEN, password="demo"
         ),
         rate_card=CARD,
+        backup=BackupConfig(endpoint=PBS, username="clont@pbs!ro", password="demo",
+                            rate_card=PBS_CARD),
     )
 
 
@@ -430,6 +514,10 @@ class DemoProvider(OnPremProvider):
         since = datetime.now(UTC) - timedelta(days=LEFTOVER_AGE_DAYS)
         for name, (node, _) in LEFTOVERS.items():
             self.volume_seen[f"storage/{node}/local-lvm:{name}"] = since
+
+    def _pbs_reader(self, config: BackupConfig) -> DemoPbs:
+        return DemoPbs(config.endpoint, config.username, config.secret(), port=config.port,
+                       datastores=config.datastores)
 
     def _session(self) -> DemoSession:
         inv = self._config

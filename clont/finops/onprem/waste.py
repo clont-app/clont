@@ -88,7 +88,7 @@ from clont.core.registry import register
 from clont.finops.base import FinOpsTuning
 from clont.finops.guests import GuestStorage
 from clont.finops.models import CostRecord, Recommendation
-from clont.finops.onprem import cns, gc, subscription, volumes
+from clont.finops.onprem import backups, cns, gc, subscription, volumes
 from clont.finops.onprem.rates import allocate, node_rates
 from clont.providers.onprem.inventory import (
     CloneHistory,
@@ -113,6 +113,7 @@ CLONE_MIN_WINDOW_DAYS = 7
 # findings priced on a vm's whole committed storage, snapshot deltas included
 _WHOLE_DISK = ("stopped-vm", "template-disk", "orphan-vm")
 OLD_SNAPSHOT = "old-vm-snapshot"
+ORPHAN_BACKUP = "orphan-backup"
 
 # what common backup tools name the snapshot they take, upper-cased. one left behind is a
 # job that failed to clean up, and the operator should hear which tool
@@ -221,6 +222,8 @@ class OnPremWasteCollector:
                 )
             )
 
+        findings.extend(self._backup_findings(site, peers, now))
+
         rate = site_storage_rate(priced)
         if rate is None:
             # nothing to price the leftovers with, and a GiB figure with no dollars on it
@@ -252,6 +255,34 @@ class OnPremWasteCollector:
                 tags.get(finding.vm or finding.uid, ()),
             )
             for finding in _count_once(_once(findings))
+        ]
+
+    def _backup_findings(
+        self, site: SiteInventory, peers: list[gc.Peer], now: datetime
+    ) -> list[Finding]:
+        """backup groups on the site's pbs that no guest here or at a peer is"""
+        ask = getattr(self._provider, "backups", None)
+        config = getattr(self._provider.site, "backup", None)
+        kept = ask() if callable(ask) else None
+        if kept is None or config is None:
+            return []
+        vms = {vm.uid: vm for vm in site.vms()}
+        peer_uids = {vm.uid for peer in peers if peer.site is not None for vm in peer.site.vms()}
+        unread = sorted(peer.alias for peer in peers if peer.site is None)
+        found = backups.gone(
+            kept, vms, peer_uids, config.namespaces, now, int(self._tuning.onprem_backup_orphan_days)
+        )
+        monthly = config.monthly()
+        shares = (
+            {k: v for part in backups.split(kept, monthly) for k, v in part.groups.items()}
+            if monthly is not None
+            else {}
+        )
+        return [
+            orphan_backup_finding(
+                g, shares.get(g.group.key), self._provider.alias, bool(peers), unread
+            )
+            for g in found
         ]
 
     def _site(self) -> SiteInventory:
@@ -1219,6 +1250,55 @@ def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
             )
         )
     return out
+
+
+def orphan_backup_finding(
+    gone: backups.Gone,
+    monthly: Decimal | None,
+    alias: str,
+    peers: bool,
+    unread: list[str] | None = None,
+) -> Finding:
+    """a backup group whose guest is gone. its share of the card is the most removing it
+    gives back: gc frees only the chunks no other backup shares"""
+    group = gone.group
+    newest = group.newest
+    where = f"{group.store}/{group.ns}" if group.ns else group.store
+    count = len(group.snapshots)
+    named = f" ({newest.comment!r})" if newest is not None and newest.comment else ""
+    if gone.reused_by is not None:
+        vm = gone.reused_by
+        why = (
+            f"guest {group.id} is {vm.name!r} now, made after the newest of them, so the "
+            "vmid was likely reused and these are a gone guest's"
+        )
+    else:
+        where_else = f"{alias} or its peer sites" if peers else alias
+        why = f"no guest {group.id} is in {where_else}"
+        if unread:
+            why += f" (peer {', '.join(unread)} wasn't read, a guest there isn't ruled out)"
+    held = f"~{_fine_size(group.logical_gib())} logical"
+    if group.protected:
+        held += f", {group.protected} protected (pbs keeps those until unprotected)"
+    priced = (
+        "its share of the backup server's card is what it can give back at most"
+        if monthly is not None
+        else "the backup server has no card, so nothing is priced"
+    )
+    return Finding(
+        kind=ORPHAN_BACKUP,
+        resource_id=group.key,
+        region=f"pbs/{group.store}",
+        summary=(
+            f"{where} keeps {count} backup(s) of {group.kind}/{group.id}{named}, the newest "
+            f"{gone.age_days} days old — {why}. {held}. if no restore needs them, remove "
+            "the group on the datastore's content tab in pbs; its gc then frees the chunks "
+            f"no other backup shares. {priced}"
+        ),
+        monthly=monthly if monthly is not None else Decimal(0),
+        approximate=True,
+        uid=f"pbs/{group.key}",
+    )
 
 
 def _subscription_findings(pool: Pool, prices, today) -> list[Finding]:

@@ -1,0 +1,305 @@
+"""proxmox backup server, read with its own read-only token: each datastore's size and
+every backup group in it, with what each group keeps.
+
+a pbs snapshot is a full image of the guest as it was, its chunks shared with every
+other snapshot that holds the same bytes. so a group's logical size (every snapshot's
+size, summed) is what it would take without dedup, and the store's used space is far
+less. which chunk is whose has no answer, so a store's cost is split over its groups by
+logical size, the one split a dedup store has. what removing a group gives back is
+somewhere between the chunks only it holds and its logical size, never more.
+
+all gets, plus one post to `/access/ticket` for a user login. `DatastoreAudit` on
+`/datastore` is enough: a token with it lists snapshots and sizes, it can't read a
+backup's contents or remove one.
+"""
+
+from __future__ import annotations
+
+import json
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any, Self
+
+from clont.core.errors import ConfigError
+from clont.core.logging import get_logger
+from clont.providers.onprem.inventory import BYTES_PER_GIB
+
+log = get_logger("clont.providers.onprem.pbs")
+
+DEFAULT_PORT = 8007
+TIMEOUT_SECONDS = 30
+ROLE = "DatastoreAudit"
+# what a group's backup type is in the guest's own uid
+GUEST_KINDS = {"vm": "qemu", "ct": "lxc"}
+
+
+class PbsError(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class BackupSnapshot:
+    time: datetime
+    size_bytes: int
+    protected: bool = False
+    # vzdump writes the guest's name here by default (`{{guestname}}`)
+    comment: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BackupGroup:
+    store: str
+    ns: str
+    kind: str  # vm, ct, host
+    id: str
+    snapshots: tuple[BackupSnapshot, ...]
+
+    @property
+    def key(self) -> str:
+        return "/".join(p for p in (self.store, self.ns, self.kind, self.id) if p)
+
+    @property
+    def guest_uid(self) -> str | None:
+        """the pve guest it is of, `qemu/100`. none for a host backup"""
+        kind = GUEST_KINDS.get(self.kind)
+        return f"{kind}/{self.id}" if kind else None
+
+    def kept(self, until: datetime | None = None) -> tuple[BackupSnapshot, ...]:
+        """its snapshots, those taken by `until` when given"""
+        if until is None:
+            return self.snapshots
+        return tuple(s for s in self.snapshots if s.time <= until)
+
+    def logical_gib(self, until: datetime | None = None) -> Decimal:
+        return Decimal(sum(s.size_bytes for s in self.kept(until))) / BYTES_PER_GIB
+
+    @property
+    def newest(self) -> BackupSnapshot | None:
+        return max(self.snapshots, key=lambda s: s.time, default=None)
+
+    @property
+    def protected(self) -> int:
+        return sum(1 for s in self.snapshots if s.protected)
+
+
+@dataclass(frozen=True, slots=True)
+class BackupStore:
+    name: str
+    total_gib: Decimal
+    used_gib: Decimal
+    avail_gib: Decimal
+    groups: tuple[BackupGroup, ...] = ()
+    # pbs's own guess off the usage history, none until it has one
+    full_on: date | None = None
+
+    def logical_gib(self, until: datetime | None = None) -> Decimal:
+        return sum((g.logical_gib(until) for g in self.groups), Decimal(0))
+
+
+@dataclass(frozen=True, slots=True)
+class BackupSite:
+    endpoint: str
+    stores: tuple[BackupStore, ...] = ()
+    # stores the token may not list, so nothing in them is judged
+    blind: tuple[str, ...] = ()
+
+    def groups(self) -> list[BackupGroup]:
+        return [g for s in self.stores for g in s.groups]
+
+
+class PbsReader:
+    """a read-only session against one proxmox backup server"""
+
+    def __init__(
+        self,
+        endpoint: str,
+        user: str,
+        password: str,
+        *,
+        port: int = DEFAULT_PORT,
+        verify_ssl: bool = True,
+        ca_bundle: str | None = None,
+        datastores: tuple[str, ...] | list[str] = (),
+    ) -> None:
+        if not endpoint:
+            raise ConfigError("pbs endpoint is empty")
+        self.endpoint = endpoint
+        self.port = port
+        self._user = user
+        self._password = password
+        self._verify_ssl = verify_ssl
+        self._ca_bundle = ca_bundle
+        self._only = tuple(datastores)
+        self._ssl: ssl.SSLContext | None = None
+        self._headers: dict[str, str] = {}
+        # (method, path) of every request, in order
+        self.calls: list[tuple[str, str]] = []
+
+    def __enter__(self) -> Self:
+        self.connect()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._headers = {}
+
+    @property
+    def token(self) -> bool:
+        return "!" in self._user
+
+    def connect(self) -> None:
+        self._ssl = self._ssl_context()
+        if self.token:
+            # pbs joins the token id and its secret with a colon, pve with `=`
+            self._headers = {"Authorization": f"PBSAPIToken={self._user}:{self._password}"}
+            return
+        found = self._call(
+            "POST", "/access/ticket", form={"username": self._user, "password": self._password}
+        )
+        ticket = str(found.get("ticket") or "") if isinstance(found, dict) else ""
+        if not ticket:
+            raise ConfigError(f"{self.endpoint}: login as {self._user} returned no ticket")
+        self._headers = {
+            "Cookie": f"PBSAuthCookie={urllib.parse.quote(ticket, safe='')}",
+            "CSRFPreventionToken": str(found.get("CSRFPreventionToken") or ""),
+        }
+
+    def read(self) -> BackupSite:
+        listed = [r for r in _rows(self._get("/admin/datastore")) if r.get("store")]
+        usage = {r.get("store"): r for r in _rows(self._soft("/status/datastore-usage"))}
+        stores: list[BackupStore] = []
+        blind: list[str] = []
+        for row in listed:
+            name = str(row["store"])
+            if self._only and name not in self._only:
+                continue
+            try:
+                stores.append(self._store(name, usage.get(name) or {}))
+            except PbsError as exc:
+                log.warning("%s: datastore %s not read: %s", self.endpoint, name, exc)
+                blind.append(name)
+        missing = sorted(set(self._only) - {str(r["store"]) for r in listed})
+        if missing:
+            log.warning("%s: no datastore %s, or the token can't see it",
+                        self.endpoint, ", ".join(missing))
+            blind.extend(missing)
+        return BackupSite(endpoint=self.endpoint, stores=tuple(stores), blind=tuple(blind))
+
+    def _store(self, name: str, usage: dict) -> BackupStore:
+        base = f"/admin/datastore/{urllib.parse.quote(name, safe='')}"
+        status = self._get(f"{base}/status")
+        status = status if isinstance(status, dict) else {}
+        spaces = [str(r.get("ns") or "") for r in _rows(self._soft(f"{base}/namespace"))]
+        groups: dict[tuple[str, str, str], list[BackupSnapshot]] = {}
+        for ns in spaces or [""]:
+            found = self._get(f"{base}/snapshots", **({"ns": ns} if ns else {}))
+            for row in _rows(found):
+                kind, gid = str(row.get("backup-type") or ""), str(row.get("backup-id") or "")
+                when = row.get("backup-time")
+                if not kind or not gid or not isinstance(when, int | float):
+                    continue
+                groups.setdefault((ns, kind, gid), []).append(
+                    BackupSnapshot(
+                        time=datetime.fromtimestamp(when, UTC),
+                        size_bytes=_size(row),
+                        protected=bool(row.get("protected")),
+                        comment=str(row.get("comment") or ""),
+                    )
+                )
+        return BackupStore(
+            name=name,
+            total_gib=_gib(status.get("total", usage.get("total"))),
+            used_gib=_gib(status.get("used", usage.get("used"))),
+            avail_gib=_gib(status.get("avail", usage.get("avail"))),
+            groups=tuple(
+                BackupGroup(store=name, ns=ns, kind=kind, id=gid,
+                            snapshots=tuple(sorted(snaps, key=lambda s: s.time)))
+                for (ns, kind, gid), snaps in sorted(groups.items())
+            ),
+            full_on=_day(usage.get("estimated-full-date")),
+        )
+
+    def _get(self, path: str, /, **params: object) -> Any:
+        return self._call("GET", path, params=params)
+
+    def _soft(self, path: str, /, **params: object) -> Any:
+        # an older pbs or a narrower grant, the read goes on without it
+        try:
+            return self._get(path, **params)
+        except PbsError as exc:
+            log.debug("%s: %s not read: %s", self.endpoint, path, exc)
+            return None
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, object] | None = None,
+        form: dict[str, str] | None = None,
+    ) -> Any:
+        url = f"https://{self.endpoint}:{self.port}/api2/json{path}"
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        headers = dict(self._headers)
+        body = None
+        if form is not None:
+            body = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        request = urllib.request.Request(  # noqa: S310
+            url, data=body, headers=headers, method=method
+        )
+        self.calls.append((method, path))
+        try:
+            payload = self._fetch(request)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                raise ConfigError(f"{self.endpoint}: pbs login refused for {self._user}") from None
+            raise PbsError(f"{method} {path}: http {exc.code} {exc.reason}") from None
+        return payload.get("data") if isinstance(payload, dict) else None
+
+    def _fetch(self, request: urllib.request.Request) -> Any:
+        """the one place that touches the network, tests swap it"""
+        with urllib.request.urlopen(  # noqa: S310 - https to the configured host only
+            request, timeout=TIMEOUT_SECONDS, context=self._ssl
+        ) as resp:
+            return json.loads(resp.read() or b"null")
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        if not self._verify_ssl:
+            log.warning("pbs tls verification is off for %s", self.endpoint)
+            return ssl._create_unverified_context()  # noqa: S323
+        return ssl.create_default_context(cafile=self._ca_bundle)
+
+
+def _rows(value: object) -> list[dict]:
+    return [r for r in value if isinstance(r, dict)] if isinstance(value, list) else []
+
+
+def _size(row: dict) -> int:
+    """a snapshot's logical size: pbs's own sum, else its files'"""
+    size = row.get("size")
+    if isinstance(size, int | float) and not isinstance(size, bool) and size >= 0:
+        return int(size)
+    files = row.get("files")
+    return sum(
+        int(f["size"]) for f in (files if isinstance(files, list) else ())
+        if isinstance(f, dict) and isinstance(f.get("size"), int | float)
+    )
+
+
+def _gib(value: object) -> Decimal:
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return Decimal(int(value)) / BYTES_PER_GIB
+    return Decimal(0)
+
+
+def _day(value: object) -> date | None:
+    # an epoch, or -1 / 0 while pbs has no guess
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return datetime.fromtimestamp(value, UTC).date()
+    return None

@@ -57,9 +57,16 @@
   call. pve counts every byte on the guest's nics, the bridge neighbours too: a meter,
   not an egress bill. `network.price_in_gib` / `price_out_gib` make it a `network` spend
   line per guest a day, on top of the card. `network.meter: false` turns it off
+- proxmox backup server: `backup:` on a proxmox site reads a pbs with its own
+  `DatastoreAudit` token. each guest's backups ride on its cost record (count, logical
+  size, newest); with `backup.rate_card` the box is split over them, a datastore's used
+  part by logical size and its free part a `headroom` line, so a day's backup lines add
+  up to the card. `orphan-backup`: a group whose guest is in no site clont reads, or
+  whose vmid went to a newer guest, once a week old (`onprem_backup_orphan_days`).
+  `backup.namespaces` for a pbs several clusters share
 - `clont demo` has a fake proxmox cluster too: canned pve api replies read by the real
-  reader, so idle and rightsize, an lxc with no core limit, leftover volumes and mixed
-  subscriptions show up in the report
+  reader, so idle and rightsize, an lxc with no core limit, leftover volumes, mixed
+  subscriptions and a pbs with a gone guest's backups show up in the report
 
 ## 0.6.3
 
