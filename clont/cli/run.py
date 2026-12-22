@@ -16,7 +16,9 @@ from clont.reporting.summary import SummaryFormat, render, summarize
 
 # writing to a file usually means sending it to someone, so .txt gets the
 # shareable rendering; stdout stays the terse operator dump
-_BY_SUFFIX = {".json": SummaryFormat.JSON, ".txt": SummaryFormat.REPORT}
+_BY_SUFFIX = {
+    ".json": SummaryFormat.JSON,    ".txt": SummaryFormat.REPORT,    ".md": SummaryFormat.MARKDOWN,    ".markdown": SummaryFormat.MARKDOWN,
+}
 
 
 def _resolve_format(fmt: str | None, output: str) -> SummaryFormat:
@@ -25,7 +27,7 @@ def _resolve_format(fmt: str | None, output: str) -> SummaryFormat:
         try:
             return SummaryFormat(fmt.lower())
         except ValueError as exc:
-            raise typer.BadParameter(f"unknown format {fmt!r} (json|text|report)") from exc
+            raise typer.BadParameter(f"unknown format {fmt!r} (json|text|report|markdown)") from exc
     if output != "-":
         return _BY_SUFFIX.get(Path(output).suffix.lower(), SummaryFormat.TEXT)
     return SummaryFormat.TEXT
