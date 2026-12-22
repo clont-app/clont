@@ -265,3 +265,33 @@ def test_text_and_report_link_the_repo():
     s = summarize(_batch())
     for out in (render_text(s), render_report(s)):
         assert "made with clont - https://github.com/clont-app/clont" in out
+
+
+
+def test_markdown_report_has_tables_and_footer() -> None:
+    out = render(summarize(_batch(), accounts=["prod"]), SummaryFormat.MARKDOWN)
+    assert out.startswith("# Cloud waste report")
+    assert "**$0.30 / month**" in out
+    assert "| Monthly | Count | Finding | Service |" in out
+    assert "## Top spend this window" in out
+    assert "Reproduce: `clont run --summary report.md`" in out
+    assert "Made with [clont](https://github.com/clont-app/clont)" in out
+
+
+def test_markdown_escapes_pipes_and_newlines_from_the_account() -> None:
+    out = render(summarize(Batch(errors=["boom | pipe\nnext"])), SummaryFormat.MARKDOWN)
+    assert "did not complete" in out
+    assert "boom \\| pipe next" in out
+
+
+def test_markdown_no_accounts_is_not_a_clean_bill() -> None:
+    out = render(summarize(Batch()), SummaryFormat.MARKDOWN)
+    assert "No accounts configured" in out
+
+
+def test_md_suffix_and_explicit_format_resolve_to_markdown() -> None:
+    from clont.cli.run import _resolve_format
+
+    assert _resolve_format(None, "out.md") is SummaryFormat.MARKDOWN
+    assert _resolve_format(None, "out.markdown") is SummaryFormat.MARKDOWN
+    assert _resolve_format("markdown", "-") is SummaryFormat.MARKDOWN
