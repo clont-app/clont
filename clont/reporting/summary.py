@@ -5,8 +5,8 @@ path: run one cycle and report what the account looks like, rather than only
 paging a channel when something is wrong. This module owns the rollup and its
 renderings; it collects nothing itself.
 
-Three renderings, three audiences: `json` for machines, `text` for the operator
-who just ran it, `report` for the person you send it to.
+Four renderings: `json` for machines, `text` for the operator who just ran it,
+`report`/`markdown` for the person you send it to.
 
 Money is summed as `Decimal` and grouped by currency — never floats, never a
 cross-currency total.
@@ -37,6 +37,7 @@ class SummaryFormat(StrEnum):
     JSON = "json"
     TEXT = "text"
     REPORT = "report"
+    MARKDOWN = "markdown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +198,8 @@ def render(summary: ScanSummary, fmt: SummaryFormat = SummaryFormat.TEXT) -> str
     """Render `summary` in the requested format."""
     if fmt is SummaryFormat.JSON:
         return render_json(summary)
+    if fmt is SummaryFormat.MARKDOWN:
+        return render_markdown(summary)
     if fmt is SummaryFormat.REPORT:
         return render_report(summary)
     return render_text(summary)
@@ -375,3 +378,100 @@ def render_report(summary: ScanSummary) -> str:
         _THIN,
     ]
     return "\n".join(lines) + "\n"
+
+
+
+def _md_cell(value: object) -> str:
+    # Resource ids and error text come from the scanned account, so keep them
+    # from breaking out of a table cell or starting a new markdown block.
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
+def render_markdown(summary: ScanSummary) -> str:
+    """`render_report` as markdown, for `--summary out.md` / PR comments."""
+    when = summary.generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    accounts = ", ".join(_md_cell(a) for a in summary.accounts) or "none"
+    lines = ["# Cloud waste report", ""]
+    if summary.estimated_savings:
+        lines.append("You're wasting:")
+        for total in summary.estimated_savings:
+            lines.append(
+                f"- **{_money(total.amount, total.currency)} / month** "
+                f"({_money(total.amount * MONTHS_PER_YEAR, total.currency)} / year)"
+            )
+    elif summary.errors:
+        lines.append("Nothing to report - this scan did not complete.")
+    elif not summary.accounts:
+        lines.append("No accounts configured - nothing was scanned.")
+    else:
+        lines.append("No recoverable waste found in this scan.")
+    lines += [
+        "",
+        f"{summary.recommendations} finding(s) across {len(summary.accounts)} "
+        f"account(s): {accounts}",
+        f"Scanned {when} | clont {summary.version} | {summary.duration_seconds}s",
+    ]
+    if summary.errors:
+        lines += [
+            "",
+            f"> {len(summary.errors)} collector(s) failed - treat the above as a "
+            "floor, not a total. See collector errors below.",
+        ]
+    if summary.findings:
+        lines += ["", "## Where the money goes", "", "| Monthly | Count | Finding | Service |", "| ---: | ---: | --- | --- |"]
+        for finding in summary.findings:
+            lines.append(
+                f"| {_money(finding.amount, finding.currency)} | {finding.count} "
+                f"| {_md_cell(finding.kind)} | {_md_cell(finding.service)} |"
+            )
+            for example in finding.examples:
+                region = f" [{_md_cell(example.region)}]" if example.region else ""
+                lines.append(
+                    f"- `{_md_cell(example.resource_id).replace('`', '')}`{region} - "
+                    f"{_money(example.amount, finding.currency)}/mo {_md_cell(example.summary)}"
+                )
+            hidden = finding.count - len(finding.examples)
+            if hidden > 0:
+                lines.append(f"- ... and {hidden} more")
+    if summary.top_spend:
+        lines += ["", "## Top spend this window", "", "| Amount | Service |", "| ---: | --- |"]
+        lines += [
+            f"| {_money(s.amount, s.currency)} | {_md_cell(s.service)} |" for s in summary.top_spend
+        ]
+    if summary.events or summary.unhealthy:
+        lines += ["", "## Also seen", ""]
+        lines.append(f"{summary.events} event(s), {summary.critical_events} critical")
+        lines.append(f"Health: {_md_cell(_counts_line(summary.health_by_status))}")
+        lines += [f"- {_md_cell(item)}" for item in summary.unhealthy[:_UNHEALTHY_LIMIT]]
+        hidden = len(summary.unhealthy) - _UNHEALTHY_LIMIT
+        if hidden > 0:
+            lines.append(f"- ... and {hidden} more")
+    if summary.errors:
+        lines += ["", "## Collector errors", ""]
+        lines += [f"- {_md_cell(e)}" for e in summary.errors]
+    lines += [
+        "",
+        "---",
+        "Estimates use public on-demand list prices over this scan's window; "
+        "real savings depend on commitments and negotiated rates.",
+    ]
+    if summary.approximate_pricing:
+        lines.append(
+            f"Some rates are {pricing.BASE_REGION} approximations, not the resource's region."
+        )
+    if summary.default_card_sites:
+        lines.append(
+            f"{', '.join(_md_cell(s) for s in summary.default_card_sites)}: default "
+            "rate-card prices, not your real costs - write a rate_card in clont.yaml "
+            "for real numbers."
+        )
+    for alias, actions in summary.permission_gaps.items():
+        lines.append(f"{_md_cell(alias)}: no permission for {len(actions)} check(s), skipped:")
+        lines += [f"- {_md_cell(a)}" for a in actions]
+    lines += [
+        "",
+        "Reproduce: `clont run --summary report.md`",
+        f"Made with [clont]({REPO_URL})",
+        "",
+    ]
+    return "\n".join(lines)
