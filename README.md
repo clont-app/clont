@@ -270,6 +270,7 @@ fastest way to see what clont found is a single cycle with a summary:
 ```
 clont run --summary -                  # one cycle, print it, exit
 clont run --summary scan.txt           # a report you can send someone
+clont run --once --summary report.md   # same report as markdown, for a pr comment
 clont run --summary scan.json          # for scripts
 clont run --summary out --format json  # extension picks the format; this wins
 ```
