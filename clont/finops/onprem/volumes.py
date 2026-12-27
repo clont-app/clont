@@ -15,6 +15,11 @@ clont reads with a read-only token, and pve's content list hides guest volumes f
 one. lvm, lvm-thin and zfs pools are listed off the node report instead (Sys.Audit);
 ceph rbd and the rest aren't judged, unless the token already sees their whole list.
 
+a kubernetes csi driver keeps its volumes on the same storages. pve makes it name them
+`vm-<some vmid>-pvc-…`, and no guest points at one no pod uses. so a volume is only judged
+when pve picked its name (`disk-0`, `cloudinit`, `state-…`), and never when a pv of a
+cluster clont reads names it: those are `kept`, somebody else knows whose they are.
+
 conservative, a false leftover is somebody's data:
 
 * a datastore not listed whole judges nothing, and neither does one whose list is
@@ -24,6 +29,13 @@ conservative, a false leftover is somebody's data:
   blind: its volumes get no verdict
 * a linked clone holds its template's base volume, a replication job holds the copy on
   its target node, cloud-init and saved vm state count like disks
+* a disk a guest names that its own node hasn't got makes every volume of that name live:
+  the copy on another node may be the only one
+* a volume some config uses by path (a mount of `/tank/subvol-170-disk-0`, `args`) is live,
+  and an `unusedN` another guest names too isn't unused
+* a storage another id shares its pool, group or export with isn't judged, a disabled id
+  included: a guest names its disk by one of them
+* nothing is judged while a kubernetes cluster on the site can't say which disks are its
 * a volume younger than `onprem_gc_min_age_days` is live. the node report, rbd and zfs
   don't say when a volume was made, so mostly the age is how long passes have seen
   nothing point at it: `seen` is that memory, kept by the provider. a one-shot run, or
@@ -89,6 +101,9 @@ class Verdict:
     judged: tuple[str, ...]  # datastore uids
     # datastore name -> why it wasn't judged
     skipped: dict[str, str]
+    # on a judged storage and no guest points at it, but it's a csi driver's or somebody's
+    # own: said in the storage gap, never called a leftover
+    kept: tuple[Volume, ...] = ()
 
 
 def judge(
@@ -98,10 +113,14 @@ def judge(
     seen: dict[str, datetime] | None = None,
     peers: Iterable[Peer] = (),
     declared: Iterable[str] = (),
+    claimed: Iterable[str] = (),
+    unread: Iterable[str] = (),
 ) -> Verdict | None:
     """none when the pass read no volumes (vsphere, or the hourly cost pass). `seen` is
     volume key -> first seen unreferenced, updated in place. `peers` are the other sites
-    clont reads, `declared` the storages `inventory.shared_storages` names"""
+    clont reads, `declared` the storages `inventory.shared_storages` names, `claimed` the
+    volumes the pvs of the clusters clont reads name (`GuestStorage.pve_volumes`), `unread`
+    the clusters whose pvs didn't come back"""
     index = site.volumes
     if index is None:
         return None
@@ -109,6 +128,8 @@ def judge(
     guests = {vm.uid.split("/", 1)[-1]: vm for vm in site.vms()}
     by_key = {v.key: v for v in index.volumes}
     live = set().union(*index.refs.values()) if index.refs else set()
+    # named by a config and not on its guest's node
+    lost = {_spot(key) for key in live if key not in by_key}
 
     skipped: dict[str, str] = {}
     hidden: dict[str, int] = {}
@@ -120,7 +141,7 @@ def judge(
     named = set(declared)
     judged = []
     for uid, ds in sorted(stores.items()):
-        if _shared(ds) and {ds.name, uid.split("/", 1)[-1]} & named:
+        if shared(ds) and {ds.name, uid.split("/", 1)[-1]} & named:
             skipped[ds.name] = (
                 "inventory.shared_storages says a cluster clont doesn't read reaches it, so "
                 "its volumes count as live"
@@ -139,16 +160,25 @@ def judge(
         log.info("leftover volumes not judged on %s", why)
 
     limit = timedelta(days=float(tuning.onprem_gc_min_age_days))
-    memory = seen if seen is not None else {}
+    unread = sorted(unread)
+    # a pass that can't tell whose they are starts no clock and stops none
+    memory = seen if seen is not None and not unread else {}
     unreferenced: set[str] = set()
+    claims = set(claimed)
+    kept = []
     leftovers = []
     for volume in index.volumes:
         if volume.datastore not in judged:
             continue
         if volume.key in live or not volume.vmid or volume.vmid in index.blind:
             continue
+        if _spot(volume.key) in lost or _spot(volume.key)[1] in index.names:
+            continue
         # a guest of a peer cluster that reaches this storage
         if volume.vmid in foreign.get(volume.datastore, ()):
+            continue
+        if not volume.by_pve or _named(volume.volid) in claims:
+            kept.append(volume)
             continue
         unreferenced.add(volume.key)
         since, by_memory = volume.created, False
@@ -181,12 +211,20 @@ def judge(
         del memory[key]
 
     vms = {vm.uid: vm for vm in site.vms()}
+    # bare name -> the guests that name it, on any storage: it may have a second id
+    users: dict[str, set[str]] = {}
+    for uid, keys in index.refs.items():
+        for key in keys:
+            users.setdefault(_spot(key)[1], set()).add(uid)
     unused = []
     for uid, slots in sorted(index.unused.items()):
         vm = vms.get(uid)
         if vm is None:
             continue
         for slot, volid, key in slots:
+            name = _spot(key)[1]
+            if _named(volid) in claims or name in index.names or users.get(name, set()) - {uid}:
+                continue
             listed: Volume | None = by_key.get(key)
             unused.append(
                 Leftover(
@@ -203,8 +241,28 @@ def judge(
                     exact=listed.exact if listed else True,
                 )
             )
+    if kept:
+        log.info(
+            "%d volume(s) no guest points at are a csi driver's or somebody's own, not judged: %s",
+            len(kept),
+            ", ".join(sorted(v.volid for v in kept)),
+        )
+    if unread:
+        why = f"kubernetes cluster {', '.join(unread)} didn't say which disks are its own"
+        log.warning("leftover volumes not judged: %s", why)
+        return Verdict(
+            leftovers=(),
+            unused=(),
+            judged=(),
+            skipped={ds.name: why for ds in stores.values()},
+            kept=tuple(kept),
+        )
     return Verdict(
-        leftovers=tuple(leftovers), unused=tuple(unused), judged=tuple(judged), skipped=skipped
+        leftovers=tuple(leftovers),
+        unused=tuple(unused),
+        judged=tuple(judged),
+        skipped=skipped,
+        kept=tuple(kept),
     )
 
 
@@ -212,13 +270,25 @@ def _ds(key: str) -> str:
     return key.rsplit(":", 1)[0]
 
 
-def _shared(ds: Datastore) -> bool:
+def _spot(key: str) -> tuple[str, str]:
+    # `storage/pve-1/local-lvm:vm-100-disk-0` -> its storage id and name, on any node
+    uid, _, name = key.rpartition(":")
+    return uid.rsplit("/", 1)[-1], name
+
+
+def _named(volid: str) -> str:
+    # `nfs:100/vm-100-disk-1.raw` -> `nfs:vm-100-disk-1.raw`, the form a pv is matched on
+    storage, _, name = volid.partition(":")
+    return f"{storage}:{name.rsplit('/', 1)[-1]}"
+
+
+def shared(ds: Datastore) -> bool:
     # a shared storage's uid has no node in it, see proxmox `_ds_uid`
     return ds.uid.count("/") == 1
 
 
 def _doubts(ds: Datastore) -> tuple[str, ...]:
-    return (SHARED_DOUBT,) if _shared(ds) else ()
+    return (SHARED_DOUBT,) if shared(ds) else ()
 
 
 def _peer_guests(
@@ -228,19 +298,19 @@ def _peer_guests(
     peer that wasn't read leaves. a peer reaches a storage that has the same `url`"""
     foreign: dict[str, set[str]] = {}
     doubts: dict[str, tuple[str, ...]] = {}
-    shared = {uid: ds.url for uid, ds in stores.items() if _shared(ds) and ds.url}
+    reached = {uid: ds.url for uid, ds in stores.items() if shared(ds) and ds.url}
     failed = sorted(peer.alias for peer in peers if peer.site is None)
     for peer in peers:
         if peer.site is None:
             continue
         theirs = {ds.url for ds in peer.site.datastores if ds.url}
         vmids = {vm.uid.split("/", 1)[-1] for vm in peer.site.vms()}
-        for uid, url in shared.items():
+        for uid, url in reached.items():
             if url in theirs:
                 foreign.setdefault(uid, set()).update(vmids)
     if failed:
         why = (
             f"site {', '.join(failed)} wasn't read, a guest of it may use this storage"
         )
-        doubts = {uid: (why,) for uid in shared}
+        doubts = {uid: (why,) for uid in reached}
     return foreign, doubts

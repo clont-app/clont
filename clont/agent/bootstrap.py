@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import clont.finops.aws
 import clont.monitoring.aws
@@ -11,7 +12,7 @@ from clont.agent.heartbeat import Heartbeat
 from clont.agent.runner import Agent
 from clont.api.uplink import ApiUplink
 from clont.core.config import AWSConfig, Config, MetricsConfig
-from clont.core.errors import ConfigError
+from clont.core.errors import AuthError, ConfigError
 from clont.core.logging import get_logger
 from clont.core.models import Cloud
 from clont.events.models import Event
@@ -154,6 +155,7 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
             members = [(f"{alias}/{name}", name) for name in names]
         for name, remote in members:
             provider = OnPremProvider(name, site, remote=remote)
+            provider.backup_elsewhere = _backups_elsewhere(alias, sites)
             try:
                 provider.authenticate()
             except Exception as exc:  # noqa: BLE001 - isolate one bad site
@@ -163,6 +165,23 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
             providers.append(provider)
     _link_peers(providers, down)
     return providers
+
+
+def _backups_elsewhere(
+    alias: str, sites: dict[str, OnPremSite]
+) -> tuple[tuple[str, str, bool], ...]:
+    """(store, namespace, has a card for it) the other sites name as theirs on this site's
+    backup server. off the config, so one that is down today keeps them"""
+    ours = sites[alias].backup
+    out: set[tuple[str, str, bool]] = set()
+    for other, site in sites.items():
+        theirs = site.backup
+        if other == alias or ours is None or theirs is None:
+            continue
+        if (theirs.endpoint.lower(), theirs.port) == (ours.endpoint.lower(), ours.port):
+            card = theirs.rate_card is not None
+            out |= {(st, ns, card) for st in theirs.datastores or [""] for ns in theirs.namespaces}
+    return tuple(sorted(out))
 
 
 def _link_peers(providers: list[Provider], down: list[str]) -> None:
@@ -177,12 +196,12 @@ def _link_peers(providers: list[Provider], down: list[str]) -> None:
                 read = getattr(other, "peer_inventory", None) or other.inventory
                 attach(other.alias, read)
         for alias in down:
-            attach(alias, _unreachable(alias))
+            attach(alias, _unreachable(f"onprem site {alias}"))
 
 
-def _unreachable(alias: str) -> Callable[[], object]:
-    def read() -> object:
-        raise ConfigError(f"onprem site {alias} did not come up")
+def _unreachable(what: str) -> Callable[[], Any]:
+    def read() -> Any:
+        raise ConfigError(f"{what} did not come up")
 
     return read
 
@@ -251,14 +270,18 @@ def _k8s_sources(
         source = KubernetesSource(
             name, cluster, provider, tuning=tuning, pass_ttl_seconds=cluster.pass_ttl_seconds
         )
+        attach = getattr(provider, "attach_guest", None)
         try:
             log.info("kubernetes %s", source.mapping().summary())
         except Exception as exc:  # noqa: BLE001 - isolate one bad cluster
             log.warning("skipping kubernetes cluster %s: %s", name, exc)
+            if attach is not None:
+                # its disks are on this iron all the same, the site has to know nobody can
+                # say which
+                attach(name, _unreachable(f"kubernetes cluster {name}"))
             continue
         # the site's storage gap counts this cluster's volumes as space no vm accounts for,
         # so the cluster has to be able to say "those are mine" before the waste pass runs
-        attach = getattr(provider, "attach_guest", None)
         if attach is not None:
             attach(name, source.guest_storage)
         sources.append(source)
@@ -354,13 +377,13 @@ def build_agent(config: Config) -> Agent:
 
     # an account picked up from the env is a guess, so it failing is a warning, not a stop
     if any(not aws.from_env for aws in config.aws.values()) and not providers:
-        raise RuntimeError("no configured accounts could be authenticated")
+        raise AuthError("no configured accounts could be authenticated")
 
     # after the aws check on purpose: a live vcenter must not make a floor of dead roles
     # look like a working fleet
     onprem = _onprem_providers(config.onprem)
     if not onprem and any(site.inventory is not None for site in config.onprem.values()):
-        raise RuntimeError("no configured on-prem site could be reached")
+        raise AuthError("no configured on-prem site could be reached")
     providers.extend(onprem)
 
     # nodes are placed on the iron above, so this runs last: the namespace split divides

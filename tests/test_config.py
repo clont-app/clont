@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from clont.agent.bootstrap import build_agent
 from clont.core.config import Config
+from clont.core.errors import ConfigError
 
 _YAML = """\
 interval_seconds: 120
@@ -262,3 +263,19 @@ def test_the_pool_floor_and_the_showback_warning_are_two_different_knobs(tmp_pat
     # pool finding ran on the detector's 50
     config = _load(tmp_path, monkeypatch, "finops:\n  k8s_unrequested_pct: 80\n").finops
     assert (config.k8s_unrequested_pct, config.k8s_pool_unrequested_pct) == (80, 25.0)
+
+
+@pytest.mark.parametrize("line", [
+    'password: "5f0c-secret',        # no closing quote
+    "password: 5f0c-secret: x: y",
+    "password: *5f0c-secret",
+    "password: !5f0c-secret",
+    "password: %5f0c-secret",
+    "\tpassword: 5f0c-secret",
+])
+def test_a_yaml_error_says_where_and_not_what(tmp_path, monkeypatch, line):
+    # the parser quotes the value it trips over, and that is a password
+    with pytest.raises(ConfigError) as err:
+        _load(tmp_path, monkeypatch, f"onprem:\n  lab:\n    inventory:\n      {line}\n")
+    assert "5f0c" not in str(err.value) and "secret" not in str(err.value)
+    assert "clont.yaml: line " in str(err.value) and "quotes" in str(err.value)

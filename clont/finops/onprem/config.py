@@ -75,6 +75,11 @@ DEFAULT_PVE_HOST_CARD = {k: v for k, v in DEFAULT_HOST_CARD.items() if k != "lic
 DEFAULT_CARDS = {"vsphere": DEFAULT_HOST_CARD, "proxmox": DEFAULT_PVE_HOST_CARD}
 
 
+def _secret(password: str | None, env: str | None) -> str:
+    # `echo secret | base64` leaves a line break on the end
+    return (password or os.environ.get(env or "", "")).rstrip("\r\n")
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")  # reject unknown keys to catch yaml typos
 
@@ -242,9 +247,7 @@ class InventoryConfig(_Model):
 
     def secret(self) -> str:
         """The password, read at use time — the env may be filled after load."""
-        if self.password:
-            return self.password
-        value = os.environ.get(self.password_env or "", "")
+        value = _secret(self.password, self.password_env)
         if not value:
             raise ConfigError(f"{self.password_env} is not set, no {self.kind} password")
         return value
@@ -293,7 +296,7 @@ class BackupConfig(_Model):
     def _sound(self) -> BackupConfig:
         if not self.endpoint.strip():
             raise ValueError("backup.endpoint is empty")
-        if (self.password is None) == (self.password_env is None):
+        if bool(self.password) == bool(self.password_env):
             raise ValueError("backup: set exactly one of password and password_env")
         if self.rate_card is not None:
             try:
@@ -303,9 +306,7 @@ class BackupConfig(_Model):
         return self
 
     def secret(self) -> str:
-        if self.password is not None:
-            return self.password
-        value = os.environ.get(self.password_env or "", "")
+        value = _secret(self.password, self.password_env)
         if not value:
             raise ConfigError(f"{self.password_env} is not set, no pbs password")
         return value

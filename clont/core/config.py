@@ -13,7 +13,9 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
@@ -441,6 +443,7 @@ class MonitoringConfig(_Model):
 class Config(BaseSettings):
     model_config = SettingsConfigDict(
         extra="forbid",          # reject unknown keys -> catches YAML typos
+        hide_input_in_errors=True,  # it would quote a token or a webhook
     )
 
     interval_seconds: int = 300          # daemon cycle period
@@ -505,10 +508,24 @@ class Config(BaseSettings):
         # env, dotenv and secrets sources are deliberately dropped.
         sources: list[PydanticBaseSettingsSource] = [init_settings]
         if config_path().is_file():
-            sources.append(
-                YamlConfigSettingsSource(settings_cls, yaml_file=config_path())
-            )
+            sources.append(_YamlFile(settings_cls, yaml_file=config_path()))
         return tuple(sources)
+
+
+class _YamlFile(YamlConfigSettingsSource):
+    """the yaml file. pyyaml's own errors quote the value they trip over, and that may be
+    a password, so ours say where and nothing else"""
+
+    def _read_file(self, file_path: Any) -> dict[str, Any]:
+        try:
+            return super()._read_file(file_path)
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            where = f" line {mark.line + 1}, column {mark.column + 1}:" if mark else ""
+            raise ConfigError(
+                f"{file_path}:{where} not valid yaml. a value with a colon and a space in it, "
+                "or one that starts with ! * & % @ or `, needs quotes"
+            ) from None
 
 
 # A valid, minimal starter config written on first run.

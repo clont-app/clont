@@ -25,7 +25,7 @@ Four decisions, all of them the arguable kind:
   shape — see `rates.allocate()`.
 
 Keeping this module free of pyvmomi (and of vsphere's own vocabulary past the counter
-names) is what lets the libvirt/proxmox pass reuse it: fill the same
+names) is what lets the proxmox pass reuse it: fill the same
 `{vm moref: {counter: [values]}}` dict and the arithmetic is done.
 """
 

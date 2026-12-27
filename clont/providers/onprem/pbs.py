@@ -15,7 +15,7 @@ backup's contents or remove one.
 
 from __future__ import annotations
 
-import json
+import http.client
 import ssl
 import urllib.error
 import urllib.parse
@@ -28,6 +28,7 @@ from typing import Any, Self
 from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
 from clont.providers.onprem.inventory import BYTES_PER_GIB
+from clont.providers.onprem.wire import fetch_json, tls_context
 
 log = get_logger("clont.providers.onprem.pbs")
 
@@ -40,6 +41,10 @@ GUEST_KINDS = {"vm": "qemu", "ct": "lxc"}
 
 class PbsError(Exception):
     pass
+
+
+class PbsSilent(PbsError):
+    """no answer, or a broken one. not one that says no"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,8 +110,11 @@ class BackupStore:
 class BackupSite:
     endpoint: str
     stores: tuple[BackupStore, ...] = ()
-    # stores the token may not list, so nothing in them is judged
+    # stores that couldn't be listed, so nothing in them is judged
     blind: tuple[str, ...] = ()
+    # (store, namespace, has a card) another site clont reads says is its own,
+    # store "" is every one
+    elsewhere: tuple[tuple[str, str, bool], ...] = ()
 
     def groups(self) -> list[BackupGroup]:
         return [g for s in self.stores for g in s.groups]
@@ -177,10 +185,10 @@ class PbsReader:
             name = str(row["store"])
             if self._only and name not in self._only:
                 continue
-            try:
-                stores.append(self._store(name, usage.get(name) or {}))
-            except PbsError as exc:
-                log.warning("%s: datastore %s not read: %s", self.endpoint, name, exc)
+            store, whole = self._store(name, usage.get(name) or {})
+            if store.total_gib > 0:
+                stores.append(store)
+            if not whole:
                 blind.append(name)
         missing = sorted(set(self._only) - {str(r["store"]) for r in listed})
         if missing:
@@ -189,11 +197,39 @@ class PbsReader:
             blind.extend(missing)
         return BackupSite(endpoint=self.endpoint, stores=tuple(stores), blind=tuple(blind))
 
-    def _store(self, name: str, usage: dict) -> BackupStore:
+    def _store(self, name: str, usage: dict) -> tuple[BackupStore, bool]:
+        """a store, and whether its backups could be listed. one in maintenance keeps its
+        size, so its share of the card isn't the others'"""
         base = f"/admin/datastore/{urllib.parse.quote(name, safe='')}"
-        status = self._get(f"{base}/status")
-        status = status if isinstance(status, dict) else {}
-        spaces = [str(r.get("ns") or "") for r in _rows(self._soft(f"{base}/namespace"))]
+        status: Any = {}
+        groups: tuple[BackupGroup, ...] | None = None
+        try:
+            status = self._get(f"{base}/status")
+            status = status if isinstance(status, dict) else {}
+            groups = self._groups(name, base)
+        except PbsError as exc:
+            log.warning("%s: datastore %s not read: %s", self.endpoint, name, exc)
+        store = BackupStore(
+            name=name,
+            total_gib=_gib(status.get("total", usage.get("total"))),
+            used_gib=_gib(status.get("used", usage.get("used"))),
+            avail_gib=_gib(status.get("avail", usage.get("avail"))),
+            groups=groups or (),
+            full_on=_day(usage.get("estimated-full-date")),
+        )
+        return store, groups is not None
+
+    def _groups(self, name: str, base: str) -> tuple[BackupGroup, ...]:
+        try:
+            listed = self._get(f"{base}/namespace")
+        except PbsSilent:
+            raise
+        except PbsError:
+            listed = None
+        if listed is None:
+            log.warning("%s: %s: namespaces not read, only the root namespace counts",
+                        self.endpoint, name)
+        spaces = [str(r.get("ns") or "") for r in _rows(listed)]
         groups: dict[tuple[str, str, str], list[BackupSnapshot]] = {}
         for ns in spaces or [""]:
             found = self._get(f"{base}/snapshots", **({"ns": ns} if ns else {}))
@@ -210,17 +246,10 @@ class PbsReader:
                         comment=str(row.get("comment") or ""),
                     )
                 )
-        return BackupStore(
-            name=name,
-            total_gib=_gib(status.get("total", usage.get("total"))),
-            used_gib=_gib(status.get("used", usage.get("used"))),
-            avail_gib=_gib(status.get("avail", usage.get("avail"))),
-            groups=tuple(
-                BackupGroup(store=name, ns=ns, kind=kind, id=gid,
-                            snapshots=tuple(sorted(snaps, key=lambda s: s.time)))
-                for (ns, kind, gid), snaps in sorted(groups.items())
-            ),
-            full_on=_day(usage.get("estimated-full-date")),
+        return tuple(
+            BackupGroup(store=name, ns=ns, kind=kind, id=gid,
+                        snapshots=tuple(sorted(snaps, key=lambda s: s.time)))
+            for (ns, kind, gid), snaps in sorted(groups.items())
         )
 
     def _get(self, path: str, /, **params: object) -> Any:
@@ -259,21 +288,24 @@ class PbsReader:
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 raise ConfigError(f"{self.endpoint}: pbs login refused for {self._user}") from None
-            raise PbsError(f"{method} {path}: http {exc.code} {exc.reason}") from None
+            kind = PbsSilent if exc.code >= 500 else PbsError
+            raise kind(f"{method} {path}: http {exc.code} {exc.reason}") from None
+        except (ValueError, http.client.HTTPException) as exc:
+            # a proxy's html page, or a body cut short. its repr may quote all of it
+            raise PbsSilent(f"{method} {path}: no json came back, {exc}") from None
+        except OSError as exc:
+            # a timeout, a reset, no route: one store with hung disks is not the server
+            raise PbsSilent(f"{method} {path}: {exc}") from None
         return payload.get("data") if isinstance(payload, dict) else None
 
     def _fetch(self, request: urllib.request.Request) -> Any:
         """the one place that touches the network, tests swap it"""
-        with urllib.request.urlopen(  # noqa: S310 - https to the configured host only
-            request, timeout=TIMEOUT_SECONDS, context=self._ssl
-        ) as resp:
-            return json.loads(resp.read() or b"null")
+        return fetch_json(request, timeout=TIMEOUT_SECONDS, context=self._ssl)
 
     def _ssl_context(self) -> ssl.SSLContext:
         if not self._verify_ssl:
             log.warning("pbs tls verification is off for %s", self.endpoint)
-            return ssl._create_unverified_context()  # noqa: S323
-        return ssl.create_default_context(cafile=self._ca_bundle)
+        return tls_context(verify=self._verify_ssl, ca_bundle=self._ca_bundle)
 
 
 def _rows(value: object) -> list[dict]:

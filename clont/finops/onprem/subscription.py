@@ -38,7 +38,8 @@ class Notice:
 
 
 def read(pool: Pool) -> list[tuple[Host, Subscription]]:
-    """the nodes whose subscription was read. vsphere and an offline node have none"""
+    """the nodes whose subscription was read. vsphere has none, a node that is down keeps
+    the one last read"""
     return [(host, host.subscription) for host in pool.hosts if host.subscription is not None]
 
 

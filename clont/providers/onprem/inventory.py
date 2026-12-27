@@ -4,8 +4,8 @@ This module holds no vsphere types at all: the wire (`vsphere.py`) does one
 `RetrieveProperties` per object type and hands the raw `{moref: {leaf path: value}}`
 dicts over, this turns them into the two numbers the rate card needs — a pool's
 **capacity** and each vm's **provisioned** consumption. Keeping it pure is what makes the
-arithmetic testable without a vcenter, and what lets proxmox/libvirt reuse it later by
-filling the same dicts.
+arithmetic testable without a vcenter. `proxmox.py` reads its cluster into the same
+`Pool`, `Vm` and `Datastore`, so everything past this module is one path for both.
 
 The decisions here are the arguable half of the on-prem story, so they are all in one
 place:
@@ -88,8 +88,10 @@ class Host:
     powered_on: bool
     version: str | None = None
     sockets: int | None = None
-    # none when nobody read it: vsphere, an offline proxmox node
+    # none when nobody read it: vsphere, a proxmox node down since before clont started
     subscription: Subscription | None = None
+    # proxmox: what it is there for with no guest on it, `2 ceph osds`
+    serves: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,9 +124,14 @@ class Datastore:
     # and the raw size under its crush root. capacity is already after replication
     copies: Decimal | None = None
     raw_gib: Decimal | None = None
-    # storages whose free space is the same space (ceph pools on one crush root): the
-    # pool counts it once
+    # storages whose free space is the same space (ceph pools on one crush root, zfs
+    # datasets of one zpool): the pool counts it once
     free_group: str | None = None
+    # proxmox: uid of the storage this one's space is part of, a second id on the same ceph
+    # pool or a zfs dataset under another's. only that one is counted
+    within: str | None = None
+    # proxmox: nobody answered for it this pass (its node down?), so it is as last seen
+    stale: bool = False
 
     @property
     def overcommit(self) -> Decimal:
@@ -151,6 +158,13 @@ class Snapshot:
     state_gib: Decimal | None = None
     # the storage it is on, `local-lvm`
     state_storage: str | None = None
+    # proxmox: the volumes it alone keeps, an lvm volume chain has a whole one per disk
+    disk_gib: Decimal = Decimal(0)
+
+    @property
+    def own_gib(self) -> Decimal:
+        """proxmox: what removing just this one gives back, as far as its storage says"""
+        return (self.state_gib or Decimal(0)) + self.disk_gib
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +237,19 @@ class Vm:
     # proxmox: the nodes a replication job keeps a copy of its local disks on. those
     # copies are in its committed, it is what its failover costs
     replicas: tuple[str, ...] = ()
+    # proxmox: a kubernetes csi driver made it to own one replicated volume. it never runs
+    # and is no waste, its disk is the cluster's data
+    volume_owner: bool = False
+    # proxmox: its node is down. nobody knows if it was running, so it isn't a stopped one
+    node_down: bool = False
+    # proxmox: the part of committed nobody measured. a thin disk pve shows no fill level
+    # for counts its size, or what its storage has in use when that is less
+    guessed_gib: Decimal = Decimal(0)
+    # proxmox: guests that are linked clones of this template, its disk can't go before them
+    linked_clones: int = 0
+    # proxmox: all the node report shows snapshots of its disks to hold, whoever made them
+    # and on a replica too. for the storage gap, no finding prices it
+    snapshot_seen_gib: Decimal = Decimal(0)
 
     @property
     def running(self) -> bool:
@@ -232,8 +259,8 @@ class Vm:
     def snapshot_gib(self) -> Decimal:
         """proxmox: what its snapshots are known to hold beyond its disks, ram states
         included. none of it is in `committed_gib`"""
-        states = sum((s.state_gib or Decimal(0) for s in self.snapshots), Decimal(0))
-        return states + (self.snapshot_disk_gib or Decimal(0))
+        own = sum((s.own_gib for s in self.snapshots), Decimal(0))
+        return own + (self.snapshot_disk_gib or Decimal(0))
 
     @property
     def cpus(self) -> Decimal:
@@ -368,6 +395,8 @@ def storage_capacity(datastores: Iterable[Datastore]) -> Decimal:
     total = Decimal(0)
     seen: set[str] = set()
     for ds in datastores:
+        if ds.within is not None:
+            continue
         if ds.free_group is not None and ds.free_group in seen:
             total += ds.capacity_gib - ds.free_gib
             continue
@@ -454,6 +483,9 @@ class Volume:
     # false when `size_gib` is only what it may hold: an inactive thin volume prints no
     # data%, so its size is the whole lv
     exact: bool = True
+    # false when the name isn't one pve gives (`disk-0`, `cloudinit`): a csi driver's
+    # `vm-9999-pvc-…`, or somebody's own. its owner is not in any guest config
+    by_pve: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +516,9 @@ class GuestVolumes:
     # volume key -> the snapshots that name it. pve won't free such a volume, not even a
     # detached one, until those snapshots are gone
     held: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # volumes a config uses by path (`/dev/pve/vm-101-disk-0`, `args`), the bare names: in
+    # use on whatever storage has one
+    names: frozenset[str] = frozenset()
 
 
 # a template was used: cloned or deployed from, failed attempts included. -> the field
@@ -715,6 +750,9 @@ class SiteInventory:
     # proxmox's volume lists and guest references, read on the waste pass only. none on
     # vsphere, and on a pass that didn't ask
     volumes: GuestVolumes | None = None
+    # proxmox: nodes and storages that are there, didn't answer and were never seen
+    # before, so the capacity is short by them
+    unread: tuple[str, ...] = ()
 
     def pool(self, key: str) -> Pool | None:
         return next((pool for pool in self.pools if pool.key == key or pool.name == key), None)

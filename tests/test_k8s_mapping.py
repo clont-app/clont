@@ -27,6 +27,8 @@ from clont.finops.k8s.source import ClusterRead, KubernetesSource
 from clont.providers.k8s.config import KubernetesCluster
 from clont.providers.k8s.nodes import Node
 from clont.providers.onprem.inventory import Pool, SiteInventory, Vm
+from clont.providers.onprem.proxmox import ProxmoxInventory
+from tests.test_proxmox_inventory import FakeApi, read
 
 BIOS = "4213f8a1-2b3c-4d5e-8f90-0a1b2c3d4e5f"
 INSTANCE_UUID = "5001a2b3-c4d5-4e6f-9081-726354453627"
@@ -100,6 +102,22 @@ def test_name_is_the_last_resort_and_can_be_switched_off():
     strict = match("lab", nodes, targets, by_name=False)
     assert strict.matched == ()
     assert "name matching is off" in strict.unmapped[0].reason
+
+
+def test_a_proxmox_node_vm_is_found_by_its_smbios_uuid(monkeypatch):
+    api = FakeApi()
+    monkeypatch.setattr(ProxmoxInventory, "_fetch", lambda self, req: api(self, req))
+    lab, _ = read()
+    nodes = [
+        # its cloud controller writes a region and a vmid, no uuid
+        node("kube-1", provider_id="proxmox://lab-pve/100",
+             system_uuid="4B0C3A8E-1111-4222-8333-444455556666"),
+        # a node in a container answers with the uuid of the iron under it
+        node("dns-01", system_uuid="0c1d2e3f-1111-4222-8333-444455558888"),
+    ]
+    result = match("apps", nodes, targets_from_site("lab", lab))
+    assert [(m.node.name, m.target.uid, m.matched_by) for m in result.matched] == [
+        ("kube-1", "qemu/100", MATCH_SYSTEM_UUID), ("dns-01", "lxc/200", MATCH_NAME)]
 
 
 def test_a_duplicated_bios_uuid_is_never_a_coin_flip():

@@ -129,6 +129,10 @@ def add_lv(fake, node, line):
     fake.data[path] = fake.data[path].replace("\n\n# zfs list", f"\n{line}\n\n# zfs list")
 
 
+def add_zfs(fake, line, node="pve-2"):
+    fake.data[f"/nodes/{node}/report"] = report(PVE_2_LVS, [*PVE_2_ZFS, line])
+
+
 def drop_lv(fake, node, name):
     path = f"/nodes/{node}/report"
     fake.data[path] = "\n".join(
@@ -662,8 +666,8 @@ def test_a_snapshot_list_that_doesnt_come_back_leaves_its_guest_blind(fake):
 
 def test_two_storages_on_one_thin_pool_are_not_judged(fake):
     # `fast` and `local-lvm` both list every lv of pve/data, a guest names one of them
-    fake.data["/storage"].append(
-        {"storage": "fast", "type": "lvmthin", "vgname": "pve", "thinpool": "data"})
+    fake.data["/storage"].append({"storage": "fast", "type": "lvmthin", "vgname": "pve",
+                                  "thinpool": "data", "nodes": "pve-1"})
     fake.data["/nodes/pve-1/storage"].append(storage("fast", "lvmthin", "images", 100, 4))
     fake.data["/nodes/pve-1/storage/fast/content"] = []
     found, _ = verdict(fake)
@@ -855,3 +859,246 @@ def test_no_proxmox_finding_says_delete(provider, fake):
     assert len({r.kind for r in rows}) >= 4
     for r in rows:
         assert "delete" not in r.summary.lower(), r.summary
+
+
+# --- a disk under another name or in another place -----------------------------------
+
+
+def point(fake, path, **keys):
+    """more keys in a guest's config, what is pending stays pending"""
+    config = fake.data[f"{path}/config"]
+    config |= keys
+    rows = [r for r in fake.data[f"{path}/pending"] if "pending" in r]
+    fake.data[f"{path}/pending"] = pending(config) + rows
+
+
+def left(found):
+    return {row.volid for row in found.leftovers}
+
+
+def second_id(fake, sid="fast", on=("pve-1", "pve-2"), **extra):
+    """another storage id on the thin pool `local-lvm` has"""
+    fake.data["/storage"].append(
+        {"storage": sid, "type": "lvmthin", "vgname": "pve", "thinpool": "data", **extra}
+    )
+    for node in on:
+        fake.data[f"/nodes/{node}/storage"].append(storage(sid, "lvmthin", "images", 100, 4))
+        fake.data[f"/nodes/{node}/storage/{sid}/content"] = []
+
+
+@pytest.mark.parametrize(("kind", "name", "where"), [
+    ("rbd", "vm-100-disk-7", {"pool": "data"}),
+    ("nfs", "100/vm-100-disk-7.qcow2", {"server": "nas", "export": "/data"}),
+])
+def test_a_disk_two_ids_list_is_the_one_its_guest_runs_off(fake, kind, name, where):
+    for sid in ("data_vm", "data_ct"):
+        for node in ("pve-1", "pve-2"):
+            fake.data[f"/nodes/{node}/storage"].append(
+                storage(sid, kind, "images,rootdir", 1000, 100, shared=1)
+            )
+            fake.data[f"/nodes/{node}/storage/{sid}/content"] = [vol(f"{sid}:{name}", 100, 100)]
+        fake.data["/access/permissions"][f"/storage/{sid}"] = {"Datastore.Allocate": 1}
+        fake.data["/storage"].append({"storage": sid, "type": kind, "shared": 1, **where})
+    point(fake, "/nodes/pve-1/qemu/100", scsi7=f"data_vm:{name},size=100G")
+    found, _ = verdict(fake)
+    assert not [volid for volid in left(found) if volid.startswith("data_")]
+    assert "data_ct" in found.skipped["data_vm"] and "data_vm" in found.skipped["data_ct"]
+
+
+def test_a_disabled_id_still_names_the_disks_of_its_guests(fake):
+    # the pool got a new id, web-01's config has the old one
+    second_id(fake, "vmdata")
+    for node in ("pve-1", "pve-2"):
+        for row in fake.data[f"/nodes/{node}/storage"]:
+            if row["storage"] == "local-lvm":
+                row.update(active=0, enabled=0)
+    next(r for r in fake.data["/storage"] if r["storage"] == "local-lvm")["disable"] = 1
+    found, _ = verdict(fake)
+    assert not [volid for volid in left(found) if volid.startswith("vmdata:")]
+    assert "local-lvm" in found.skipped["pve-1/vmdata"]
+
+
+def test_a_second_id_on_other_nodes_only_changes_nothing_here(fake):
+    second_id(fake, on=("pve-2",), nodes="pve-2")
+    found, _ = verdict(fake)
+    # a thin pool of that name on pve-2 is another pool
+    assert "local-lvm:vm-150-disk-0" in left(found)
+    assert "pve-1/local-lvm" not in found.skipped and "pve-2/local-lvm" in found.skipped
+
+
+def test_the_only_copy_of_a_disk_a_guest_names_is_no_stray(fake):
+    # pve-2 died, 100.conf was moved to pve-1 by hand, pve-2 is back with the disk on it
+    drop_lv(fake, "pve-1", "vm-100-disk-0")
+    found, _ = verdict(fake)
+    assert "local-lvm:vm-100-disk-0" not in left(found)
+    # the one no config names is still said
+    assert "local-lvm:vm-101-disk-2" in left(found)
+
+
+def test_a_group_every_node_sees_and_nobody_ticked_shared_is_not_judged(fake):
+    for node in ("pve-1", "pve-2"):
+        fake.data[f"/nodes/{node}/storage"].append(storage("san", "lvm", "images", 1000, 150))
+        fake.data[f"/nodes/{node}/storage/san/content"] = []
+        add_lv(fake, node, lv("vm-100-disk-5", 100, vg="san", attr="-wi-ao----", pool=""))
+    fake.data["/storage"].append({"storage": "san", "type": "lvm", "vgname": "san"})
+    point(fake, "/nodes/pve-1/qemu/100", scsi9="san:vm-100-disk-5,size=100G")
+    found, _ = verdict(fake)
+    assert "san:vm-100-disk-5" not in left(found)
+    assert "pve-1/san" in found.skipped["pve-2/san"]
+
+
+def test_one_san_group_with_an_id_per_node_has_no_strays(fake):
+    # each node lists the whole group, half of it is named under the other id
+    lines = [lv(f"vm-{v}-disk-5", 50, vg="san", attr="-wi-ao----", pool="") for v in (100, 101)]
+    for sid, node, path in (("san-a", "pve-1", "/nodes/pve-1/qemu/100"),
+                            ("san-b", "pve-2", "/nodes/pve-2/qemu/101")):
+        fake.data[f"/nodes/{node}/storage"].append(
+            storage(sid, "lvm", "images", 1000, 150, shared=1)
+        )
+        fake.data[f"/nodes/{node}/storage/{sid}/content"] = []
+        fake.data["/storage"].append({"storage": sid, "type": "lvm", "vgname": "san",
+                                      "shared": 1, "nodes": node})
+        for line in lines:
+            add_lv(fake, node, line)
+        point(fake, path, scsi9=f"{sid}:vm-{path[-3:]}-disk-5,size=50G")
+    assert not [v for v in left(verdict(fake)[0]) if v.startswith("san-")]
+
+
+def unticked(fake, ids, kind="lvm", **where):
+    """a group both nodes see, a local storage to pve. each guest's disk is on it, and
+    `ids` says under which id each node has it"""
+    for node, sid in zip(("pve-1", "pve-2"), ids, strict=True):
+        row = {"storage": sid, "type": kind, **where}
+        if ids[0] != ids[1]:
+            row["nodes"] = node
+        if row not in fake.data["/storage"]:
+            fake.data["/storage"].append(row)
+        fake.data["/access/permissions"][f"/storage/{sid}"] = {"Datastore.Allocate": 1}
+        fake.data[f"/nodes/{node}/storage"].append(storage(sid, kind, "images", 1000, 150))
+        fake.data[f"/nodes/{node}/storage/{sid}/content"] = [
+            vol(f"{sid}:{v}/vm-{v}-disk-5.raw", v, 50) for v in (100, 101)
+        ] if kind == "dir" else []
+        for v in (100, 101):
+            if kind == "lvm":
+                add_lv(fake, node, lv(f"vm-{v}-disk-5", 50, vg="san", attr="-wi-ao----", pool=""))
+    for path, sid in zip(("/nodes/pve-1/qemu/100", "/nodes/pve-2/qemu/101"), ids, strict=True):
+        name = f"{path[-3:]}/vm-{path[-3:]}-disk-5.raw" if kind == "dir" else f"vm-{path[-3:]}-disk-5"
+        point(fake, path, scsi9=f"{sid}:{name},size=50G")
+
+
+@pytest.mark.parametrize(("ids", "kind", "where"), [
+    (("san-1", "san-2"), "lvm", {"vgname": "san"}),
+    (("san", "san"), "lvm", {"vgname": "san"}),
+    # an nfs export mounted by hand, read by a token that sees the volumes in it
+    (("nas", "nas"), "dir", {"path": "/mnt/nas"}),
+])
+def test_a_storage_nobody_ticked_shared_has_no_strays(fake, ids, kind, where):
+    unticked(fake, ids, kind, **where)
+    found, _ = verdict(fake)
+    assert not [v for v in left(found) if v.partition(":")[0] in ids]
+    assert f"pve-1/{ids[0]}" in found.skipped[f"pve-2/{ids[1]}"]
+
+
+def test_a_disk_made_between_two_node_reports_makes_no_strays(fake):
+    unticked(fake, ("san", "san"), vgname="san")
+    add_lv(fake, "pve-2", lv("vm-100-fleece-0", 32, vg="san", attr="-wi-ao----", pool=""))
+    found, _ = verdict(fake)
+    assert not [v for v in left(found) if v.startswith("san:")]
+
+
+def test_two_thin_pools_of_one_size_with_a_failed_moves_copy_are_two(fake):
+    # the copy is half of what pve-2 has, and it still is one
+    for node, names in (("pve-1", ("vm-100-disk-5", "vm-102-disk-5")), ("pve-2", ("vm-100-disk-5",))):
+        fake.data[f"/nodes/{node}/storage"].append(storage("fast", "lvmthin", "images", 1000, 150))
+        fake.data[f"/nodes/{node}/storage/fast/content"] = []
+        for name in names:
+            add_lv(fake, node, lv(name, 50, vg="fast"))
+    fake.data["/storage"].append(
+        {"storage": "fast", "type": "lvmthin", "vgname": "fast", "thinpool": "data"}
+    )
+    point(fake, "/nodes/pve-1/qemu/100", scsi9="fast:vm-100-disk-5,size=50G")
+    assert "fast:vm-100-disk-5" in left(verdict(fake)[0])
+
+
+def test_a_zvol_handed_out_over_iscsi_is_its_guests(fake):
+    # pve-2 serves its own pool, where the same volume is listed under the pool's own id
+    fake.data["/storage"].append(
+        {"storage": "zi", "type": "zfs", "pool": "tank", "portal": "pve-2", "shared": 1}
+    )
+    add_zfs(fake, "tank/vm-100-disk-9  100G  700G  100G  -")
+    assert "tank:vm-100-disk-9" in left(verdict(fake)[0])
+    point(fake, "/nodes/pve-1/qemu/100", scsi9="zi:vm-100-disk-9,size=100G")
+    assert "tank:vm-100-disk-9" not in left(verdict(fake)[0])
+
+
+@pytest.mark.parametrize("value", ["volume=tank:subvol-200-disk-8,mp=/srv,size=100G",
+                                   "mp=/srv,volume=tank:subvol-200-disk-8,size=100G",
+                                   "volume=/tank/subvol-200-disk-8,mp=/srv"])
+def test_a_mount_written_by_hand_names_its_volume(fake, value):
+    add_zfs(fake, "tank/subvol-200-disk-8  90G  700G  90G  /tank/subvol-200-disk-8")
+    assert "tank:subvol-200-disk-8" in left(verdict(fake)[0])
+    point(fake, "/nodes/pve-2/lxc/200", mp5=value)
+    assert "tank:subvol-200-disk-8" not in left(verdict(fake)[0])
+
+
+@pytest.mark.parametrize("line", ["tank/vm-100-disk-9  100G  700G  40G  -",
+                                  "tank/vm-100-state-old  32G  700G  32G  -"])
+def test_a_leftovers_own_snapshots_come_off_the_gap_once(fake, line):
+    tuning = {"onprem_unaccounted_min_gib": 0, "onprem_unaccounted_min_pct": 0}
+
+    def gap():
+        found, site = verdict(fake, **tuning)
+        return _unaccounted_gib(site, FinOpsTuning(**tuning), leftovers=found).unexplained
+
+    before = gap()
+    size = int(line.split()[1][:-1]) * GIB
+    add_zfs(fake, line)
+    row = next(r for r in fake.data["/nodes/pve-2/storage"] if r["storage"] == "tank")
+    row.update(total=row["total"] + size, used=row["used"] + size)
+    assert gap() == before
+
+
+def test_a_volume_a_guest_uses_by_its_path_is_live(fake):
+    # a bind mount, two block devices, one in the qemu arguments
+    for vmid in (160, 191):
+        add_lv(fake, "pve-2", lv(f"vm-{vmid}-disk-0", 30, attr="Vwi-aotz--", data="50.00"))
+    fake.data["/nodes/pve-2/report"] = fake.data["/nodes/pve-2/report"].replace(
+        PVE_2_ZFS[1], f"{PVE_2_ZFS[1]}\ntank/vm-400-disk-0  30G  60G  30G  -"
+    )
+    names = {"local-lvm:vm-160-disk-0", "local-lvm:vm-191-disk-0", "tank:vm-400-disk-0",
+             "tank:subvol-170-disk-0"}
+    assert names <= left(verdict(fake)[0])
+    point(fake, "/nodes/pve-2/lxc/200", mp0="/tank/subvol-170-disk-0,mp=/srv/data")
+    point(fake, "/nodes/pve-2/qemu/101", scsi7="/dev/zvol/tank/vm-400-disk-0,size=30G",
+          scsi8="/dev/pve/vm-160-disk-0,size=30G",
+          args="-drive file=/dev/pve/vm-191-disk-0,if=virtio")
+    assert not names & left(verdict(fake)[0])
+
+
+def test_an_unused_slot_another_guest_runs_off_is_in_use(fake):
+    point(fake, "/nodes/pve-2/qemu/101", scsi7="local-lvm:vm-200-disk-1,size=5G")
+    found, _ = verdict(fake)
+    assert found.unused == ()
+
+
+def test_an_unused_slot_that_is_the_guests_own_disk_is_in_use(fake):
+    # `qm disk rescan` adds a volume once more under every id its storage has
+    second_id(fake)
+    point(fake, "/nodes/pve-1/qemu/100", unused0="fast:vm-100-disk-0")
+    found, _ = verdict(fake)
+    assert "fast:vm-100-disk-0" not in {row.volid for row in found.unused}
+    assert "local-lvm:vm-200-disk-1" in {row.volid for row in found.unused}
+
+
+@pytest.mark.parametrize("answer", ["", "x", 5, True, [None], [[]]])
+def test_an_odd_permissions_answer_judges_nothing_and_is_no_crash(fake, answer):
+    fake.data["/access/permissions"] = answer
+    found, _ = verdict(fake)
+    assert found.leftovers == ()
+    assert set(found.skipped.values()) == {"the token may not see every guest"}
+
+
+def test_a_snapshot_with_an_absurd_time_is_no_crash(fake):
+    fake.data["/nodes/pve-1/qemu/100/snapshot"][0]["snaptime"] = 1e30
+    web = next(vm for vm in browse(fake).vms() if vm.name == "web-01")
+    assert next(s for s in web.snapshots if s.name == "base").created is None

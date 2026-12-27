@@ -13,8 +13,16 @@ from typer.testing import CliRunner
 
 from clont.cli import run as run_mod
 from clont.cli.app import app
+from clont.core.errors import AuthError
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _config_env(monkeypatch):
+    # `--config` sets it for the whole process, this puts it back after each test
+    monkeypatch.setenv("CLONT_CONFIG", "")
+    monkeypatch.delenv("CLONT_CONFIG")
 
 
 def _write_config(tmp_path, body: str):
@@ -61,6 +69,22 @@ def test_config_check_invalid_exits_nonzero(tmp_path):
     result = runner.invoke(app, ["config", "check", "--config", str(cfg)])
     assert result.exit_code == 1
     assert "config invalid" in result.output
+
+
+def test_config_check_names_the_sites_and_clusters(tmp_path):
+    cfg = _write_config(
+        tmp_path,
+        "onprem:\n"
+        "  lab:\n"
+        "    inventory: {kind: proxmox, endpoint: pve-1, username: c@pve!ro, password_env: X}\n"
+        "    rate_card: {power_and_cooling: 100}\n"
+        "kubernetes:\n"
+        "  apps: {priced_by: lab, in_cluster: true}\n",
+    )
+    result = runner.invoke(app, ["config", "check", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "1 on-prem site(s) [lab]" in result.output
+    assert "1 cluster(s) [apps]" in result.output
 
 
 def test_config_check_honors_env_var(tmp_path, monkeypatch):
@@ -121,8 +145,51 @@ def test_run_config_flag_sets_env(tmp_path, monkeypatch):
     assert agent.once == 1
 
 
+def test_run_says_why_it_cannot_start(tmp_path, monkeypatch):
+    # a refused token is one line, not a wall of python
+    def refuse(_settings):
+        raise AuthError("no configured on-prem site could be reached")
+
+    monkeypatch.setattr(run_mod, "build_agent", refuse)
+    monkeypatch.setenv("CLONT_CONFIG", str(_write_config(tmp_path, "interval_seconds: 300\n")))
+    result = runner.invoke(app, ["run", "--once"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "can't start: no configured on-prem site could be reached" in result.output
+
+
+def test_run_names_what_is_wrong_in_the_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLONT_CONFIG", str(_write_config(tmp_path, "bogus_key: 1\n")))
+    result = runner.invoke(app, ["run", "--once"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "config invalid" in result.output and "bogus_key" in result.output
+
+    monkeypatch.setenv("CLONT_PVE_HOST", "pve-1.lab")
+    monkeypatch.setenv("CLONT_PVE_USER", "clont@pve!ro")
+    _write_config(tmp_path, "interval_seconds: 300\n")
+    result = runner.invoke(app, ["run", "--once"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "CLONT_PVE_PASSWORD is not" in result.output
+
+
 def test_bare_app_shows_help():
     # no_args_is_help -> invoking with nothing prints usage, not an error trace.
     result = runner.invoke(app, [])
     assert "run" in result.output
     assert "config" in result.output
+
+
+def test_a_config_error_never_prints_a_secret(tmp_path):
+    path = tmp_path / "clont.yaml"
+    path.write_text(
+        "onprem:\n  lab:\n    rate_card: {hardware_amortization: 100}\n"
+        "    inventory: {kind: proxmox, via: pdm, endpoint: pdm, username: clont@pdm,"
+        " password: 1f2e3d4c-s3cr3t}\n"
+        "channels:\n  telegram: {token: '123:s3cr3t', chat_id: '1'}\n"
+    )
+    result = runner.invoke(app, ["config", "check", "--config", str(path)])
+    assert result.exit_code == 1
+    # what is wrong is still said, only not with what was typed
+    assert "through pdm clont reads with a pdm api token" in result.output
+    assert "channels.telegram.bot_token" in result.output
+    assert "s3cr3t" not in result.output
