@@ -1,6 +1,6 @@
 # changelog
 
-## unreleased
+## 0.7.1
 
 ### fixes
 
