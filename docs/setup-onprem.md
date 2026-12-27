@@ -45,8 +45,8 @@ python3 -m venv ~/clont-venv
 ~/clont-venv/bin/clont --version
 ```
 
-note the `[vsphere,k8s]` — a plain `pip install clont` is aws-only and will fail
-with `ModuleNotFoundError: pyvmomi`. the docker image already has both.
+note the `[vsphere,k8s]` — a plain `pip install clont` does aws and proxmox only and
+will fail with `ModuleNotFoundError: pyvmomi`. the docker image already has both.
 
 below, `clont` means `~/clont-venv/bin/clont`.
 

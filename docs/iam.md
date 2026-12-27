@@ -622,7 +622,7 @@ three things worth knowing:
 - **`Cns.Searchable` is optional too**, vcenter only: `cns-leftover` lists csi
   volumes with `CnsQueryVolume` (a read, `/vsanHealth` endpoint, same session).
   without it one warning, no verdict.
-- the sdk is an extra: `pip install clont[vsphere]` (pyvmomi). an aws-only
+- the sdk is an extra: `pip install clont[vsphere]` (pyvmomi). a plain
   install doesn't pull it.
 
 ## own iron: a proxmox ve token

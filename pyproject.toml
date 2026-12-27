@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# only the vcenter wire needs it, and an aws-only install should not carry a
+# only the vcenter wire needs it, and a plain install should not carry a
 # hypervisor sdk. clont.providers.onprem.inventory stays importable without it
 vsphere = ["pyvmomi>=8.0"]
 # only the node read needs it. clont.finops.k8s.mapping stays importable without it, so the

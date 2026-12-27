@@ -21,18 +21,19 @@ aws and kubernetes get the same treatment: unattached volumes, idle nat gateways
 and load balancers, forgotten snapshots. every call clont makes is a `describe` /
 `get` / `list` — it never changes anything.
 
-try it with no vcenter and no cloud:
+try it with no vcenter, no proxmox and no cloud:
 
 ```sh
 pip install 'clont[demo]' && clont demo
 ```
 
-one scan of a sample vcenter (`clont demo`, the top of the report):
+one scan of a sample vcenter, proxmox cluster and aws account (`clont demo`, the top of the
+report, shortened):
 
 ```
   you're wasting
-    $7,675.27 / month
-    $92,103.18 / year
+    $8,761.12 / month
+    $105,133.38 / year
 
   $3,546.67/mo   x1    zombie-host (waste)
                    - esx-03 [prod]  esx-03 is powered on with no vm running on it — 32 cores / 512 GiB in prod
@@ -40,13 +41,17 @@ one scan of a sample vcenter (`clont demo`, the top of the report):
   $1,626.67/mo   x1    powered-off-host (waste)
                    - esx-dev-02 [dev]  esx-dev-02 is switched off but still in the cluster — still in the capex and still licensed
 
-    $720.42/mo   x1    idle-vm (waste)
+  $1,043.75/mo   x2    idle-vm (waste)
                    - reporting-01 [prod]  ran at 2.0% cpu and 9.0% ram (p95 over 168 samples)
+                   - reporting-01 [pve-demo]  ran at 1.5% cpu and 7.3% ram (p95 over 671 samples)
+
+    $979.57/mo   x7    rightsize-vm (waste)
+                   - build-01 [pve-demo]  peaked at 2 vcpu and 16 GiB on 16 vcpu / 64 GiB
 
     $172.90/mo   x2    orphaned-vmdk (waste)
                    - [san-01] old-app-03/old-app-03.vmdk [prod]  no vm lists it, ~400 GiB, last written 140 days ago
 
-  ... 8 more kinds, aws ones included, then top spend and health
+  ... 15 more kinds, aws ones included, then top spend and health
 ```
 
 the numbers are demo data, the format is the real one.

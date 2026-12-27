@@ -1,8 +1,8 @@
 # security
 
-clont is read-only by design: every cloud, vmware and kubernetes call it makes is
-a read, and the iam policy in [docs/iam.md](docs/iam.md) is the whole of what it
-needs. a way to make it write, delete or leak credentials is a security bug.
+clont is read-only by design: every cloud, vmware, proxmox and kubernetes call it makes
+is a read, and the policies and roles in [docs/iam.md](docs/iam.md) are the whole of what
+it needs. a way to make it write, delete or leak credentials is a security bug.
 
 ## reporting
 
