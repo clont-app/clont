@@ -5,7 +5,7 @@
 
 **what do your vmware, proxmox and aws cost, and what can you switch off?**
 
-![clont demo: a fake vcenter and a fake aws account, waste in dollars](docs/img/demo.gif)
+![clont demo: a fake vcenter, proxmox cluster and aws account, waste in dollars](docs/img/demo.gif)
 
 find idle and wasted vmware, proxmox, aws and kubernetes resources. open source,
 **read-only**, runs on your own box.
