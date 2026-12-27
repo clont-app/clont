@@ -61,16 +61,18 @@ aws:
 # onprem:
 #   dc1:
 #     inventory:
-#       kind: vsphere              # or proxmox
-#       endpoint: vc1.dc1.local    # host only, no scheme
-#       username: clont-ro@vsphere.local
-#       password_env: DC1_VSPHERE_PASSWORD
+#       kind: vsphere              # or proxmox, see docs/setup-proxmox.md
+#       endpoint: vc1.dc1.local    # host only, no scheme. proxmox: any node, port 8006
+#       username: clont-ro@vsphere.local   # proxmox: the token's id, clont@pve!ro
+#       password_env: DC1_VSPHERE_PASSWORD # proxmox: the token's secret
 #       verify_ssl: true           # false only for a self-signed lab cert
 #       usage_window_days: 14      # trailing p95 window; 0 = no perf read, all vms billed
 #                                  # at what they reserved and no idle/rightsize advice
 #       browse: true               # datastore gc, needs Datastore.Browse; false = no browse tasks
 #       cns_clusters: {}           # cns cluster id -> `kubernetes:` name, the proof cns-leftover needs
 #       # tag_keys: [owner, team, env, cost-center]   # proxmox: `owner-alice` -> owner=alice
+#       # shared_storages: [san]   # proxmox: another cluster clont can't read uses it too
+#       # backfill: true           # proxmox: past days of the spend window off the rrd
 #       # via: pdm                 # proxmox: read through a datacenter manager, port 8443,
 #       #                          # ResourceAuditor on /resource, each remote is `dc1/<remote>`
 #       # remotes: [lab-pve]       # via pdm: the remotes to read, unset = every pve remote
@@ -95,6 +97,9 @@ aws:
 #       #   nodes:
 #       #     pve-1: {hardware_capex: 24000, power_and_cooling: 120}
 #       #     pve-2: {hardware_capex: 9000, power_and_cooling: 60}
+#     # subscription:              # proxmox support, read off the nodes
+#     #   eur_rate: 1.08           # set, the eur list price becomes the card's `licenses`
+#     #   renew_days: 30           # how early a renewal is a finding
 #     network:                     # proxmox: each guest's traffic a day, off its rrd
 #       meter: true                # every byte on its nics, the bridge neighbours too
 #       price_out_gib: 0           # set, a `network` line per guest a day, on top of the card
@@ -103,6 +108,8 @@ aws:
 #       endpoint: pbs.lab.local    # DatastoreAudit on /datastore, user and token
 #       username: clont@pbs!ro
 #       password_env: CLONT_PBS_TOKEN
+#       # ca_bundle: /etc/clont/pbs.pem   # the backup server's own certificate
+#       # namespaces: ["lab", ""]  # what this cluster writes to, unset = all no other site names
 #       rate_card: {hardware_capex: 24000, lifetime_months: 60}   # optional, split by logical size
 
 # Kubernetes. Not a provider: a cluster is a *source*, priced through a pool that
@@ -196,6 +203,7 @@ finops:
   # datastore gc needs Datastore.Browse on the clont role, without it the gap stays a size
   onprem_gc_min_age_days: 7          # datastore files touched more recently are live
   onprem_gc_keep: []                 # never garbage, e.g. ["[san-01] golden/", "isos/"]
+  onprem_backup_orphan_days: 7       # a backup of a guest that is gone, older than this
 
   # Kubernetes: what a cluster holds and never asked for. Priced through the pool
   # under `onprem:`/`aws:` that already pays for the nodes — the rightsize headroom

@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "clont"
 dynamic = ["version"]
-description = "Find idle and wasted VMware, AWS and Kubernetes resources. Read-only, runs on your own box, pings Slack, Discord or Telegram"
+description = "Find idle and wasted VMware, Proxmox, AWS and Kubernetes resources. Read-only, runs on your own box, pings Slack, Discord or Telegram"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["finops", "cloud-cost", "cost-optimization", "aws", "vmware", "kubernetes", "monitoring", "observability"]
+keywords = ["finops", "cloud-cost", "cost-optimization", "aws", "vmware", "proxmox", "kubernetes", "monitoring", "observability"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -3,19 +3,19 @@
 [![ci](https://github.com/clont-app/clont/actions/workflows/ci.yml/badge.svg)](https://github.com/clont-app/clont/actions/workflows/ci.yml)
 [![pypi](https://img.shields.io/pypi/v/clont)](https://pypi.org/project/clont/)
 
-**what does your vmware and aws estate cost, and what can you switch off?**
+**what do your vmware, proxmox and aws cost, and what can you switch off?**
 
 ![clont demo: a fake vcenter and a fake aws account, waste in dollars](docs/img/demo.gif)
 
-find idle and wasted vmware, aws and kubernetes resources. open source,
+find idle and wasted vmware, proxmox, aws and kubernetes resources. open source,
 **read-only**, runs on your own box.
 
-point clont at vcenter and it lists what you pay for and don't use: hosts powered
-on with no vms, hosts switched off but still licensed, idle and oversized vms,
-powered-off vms still holding disk, orphaned vmdks, unregistered vms and old
-snapshots — each with a monthly dollar figure from your own rate card. the zombie
-vmdk hunt you do in rvtools today, every few minutes, with a ping on slack /
-discord / telegram.
+point clont at vcenter or a proxmox ve cluster and it lists what you pay for and don't
+use: hosts powered on with no vms, hosts switched off but still in the cluster, idle and
+oversized vms, powered-off vms still holding disk, disks nobody points at and old
+snapshots — each with a monthly dollar figure from your own rate card. the zombie disk
+hunt you do in rvtools or a shell today, every day, with a ping on slack / discord /
+telegram.
 
 aws and kubernetes get the same treatment: unattached volumes, idle nat gateways
 and load balancers, forgotten snapshots. every call clont makes is a `describe` /
@@ -56,9 +56,9 @@ see [docs/architecture.md](docs/architecture.md).
 
 ## how clont compares
 
-- **vmware first, with aws and kubernetes beside it.** rvtools shows the inventory,
-  clont puts a price on the waste in it. kubecost mostly watches kubernetes,
-  komiser mostly lists cloud resources.
+- **your own iron first, vmware and proxmox, with aws and kubernetes beside it.**
+  rvtools shows the inventory, clont puts a price on the waste in it. kubecost mostly
+  watches kubernetes, komiser mostly lists cloud resources.
 - **read-only, on your own box.** vantage and cloudzero are hosted, your billing
   data goes to them.
 - **runs on a schedule and pings you** on slack / discord / telegram. cloud
@@ -88,7 +88,7 @@ CLONT_VSPHERE_PASSWORD=... clont run --once --summary -
 self-signed cert: add `CLONT_VSPHERE_INSECURE=1`, or `CLONT_VSPHERE_CA_BUNDLE=ca.pem`.
 
 your own proxmox ve cluster, same way — a `PVEAuditor` token
-([how](docs/setup-onprem.md#proxmox-ve-instead-of-vcenter)), nothing extra to install:
+([how](docs/setup-proxmox.md#1-a-read-only-token)), nothing extra to install:
 
 ```sh
 pip install clont
@@ -113,25 +113,28 @@ to run it for real, see below.
 
 ## install
 
-### before you install: own iron (vmware on-prem)
+### before you install: own iron (vmware, proxmox)
 
 no bucket, no aws role. instead:
 
-1. **a read-only vcenter user**, e.g. `clont-ro@vsphere.local` — built-in
-   **Read-Only** role at the vcenter root, "propagate to children" ticked.
+1. **a read-only account.** vcenter: a user with the built-in **Read-Only** role at the
+   root, "propagate to children" ticked. proxmox: an api token with the built-in
+   **PVEAuditor** role on `/`.
 2. **a rate card** — what your iron costs a month (servers, power, rack,
    licenses). there is no invoice on-prem, so this is the one thing you write
    yourself; estimates are fine.
-3. **network** — the box or pod running clont must reach vcenter on 443.
-4. optional: `Datastore.Browse` on top of Read-Only turns on datastore gc
+3. **network** — the box or pod running clont must reach vcenter on 443, or a proxmox
+   node on 8006.
+4. optional, vcenter only: `Datastore.Browse` on top of Read-Only turns on datastore gc
    (orphaned disks, unregistered vms). without it clont warns once per run
    and the gap stays one `unaccounted-storage` number.
 5. optional, kubernetes on that iron: a kubeconfig or in-cluster access with
    [get/list on six resources](docs/iam.md#kubernetes-get--list-nothing-else)
    (the helm chart creates that rbac for you).
 
-install with `pip install 'clont[vsphere,k8s]'` — plain `clont` is aws-only.
-step by step: [docs/setup-onprem.md](docs/setup-onprem.md).
+vmware and kubernetes need extras, `pip install 'clont[vsphere,k8s]'`. plain `clont` does
+aws and proxmox. step by step: [vmware](docs/setup-onprem.md),
+[proxmox](docs/setup-proxmox.md).
 
 ### before you install: aws
 
@@ -159,8 +162,8 @@ python 3.12+. the quickest way to see what clont finds:
 
 ```sh
 python3 -m venv ~/clont-venv
-~/clont-venv/bin/pip install clont                  # aws only
-~/clont-venv/bin/pip install 'clont[vsphere,k8s]'   # + own iron and kubernetes
+~/clont-venv/bin/pip install clont                  # aws and proxmox
+~/clont-venv/bin/pip install 'clont[vsphere,k8s]'   # + vmware and kubernetes
 ```
 
 one scan, a summary to the screen, then it exits:
@@ -186,18 +189,17 @@ docker logs -f clont
 
 ### kubernetes (helm)
 
-the chart isn't in a registry yet, install it from a checkout:
+start from the [example values](charts/clont/examples) that fit: cloud, onprem, proxmox
+or hybrid.
 
 ```sh
-git clone https://github.com/clont-app/clont && cd clont
-cp charts/clont/examples/values-cloud.yaml my-values.yaml   # or values-onprem / values-hybrid
-helm install clont ./charts/clont -n clont --create-namespace -f my-values.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont --create-namespace \
+  -f my-values.yaml
 helm test clont -n clont       # checks the mounted config, no api calls
 ```
 
 on eks give the pod an irsa role instead of keys. all chart values are in
-[charts/clont/README.md](charts/clont/README.md), setup guides in
-[docs/setup-cloud.md](docs/setup-cloud.md) and [docs/setup-onprem.md](docs/setup-onprem.md).
+[charts/clont/README.md](charts/clont/README.md).
 
 ## what it finds
 
@@ -220,9 +222,12 @@ on eks give the pod an irsa role instead of keys. all chart values are in
   input. read off the cur, tagged by an agent tag you name.
 - **public ipv4** — every address counted ($3.65/month each since 2024), the
   unattached and secondary ones flagged.
-- **own iron** — vmware priced off a rate card you write: idle and stopped vms,
-  zombie hosts, old snapshots, storage nobody claims — down to the orphaned
-  disk or unregistered vm when the role can browse datastores.
+- **own iron** — vmware and proxmox priced off a rate card you write: idle and stopped
+  vms, zombie hosts, old snapshots, storage nobody claims — on vmware down to the
+  orphaned disk or unregistered vm when the role can browse datastores.
+- **proxmox ve** — containers too, disks no guest points at, what backups cost per guest,
+  subscriptions about to lapse, thin pools that promise more than they have, and a
+  month of history on the first run.
 - **kubernetes** — namespace showback on priced nodes, workload rightsizing,
   oversized node pools, unmounted pvcs.
 
@@ -241,7 +246,7 @@ how each one works: [docs/findings.md](docs/findings.md).
   into every event key, so nothing collides.
 - **read-only by construction** — every call is a `Describe*` / `Get*` (on
   vmware the built-in Read-Only role, plus `Datastore.Browse` if you want
-  datastore gc, on k8s `get`/`list`). see
+  datastore gc, on proxmox `PVEAuditor`, on k8s `get`/`list`). see
   [docs/iam.md](docs/iam.md), which also lists the two billed calls and what
   each costs: `cloudwatch:GetMetricData` (in the policy, on in the example
   config, cents a month) and `ce:GetCostAndUsage` (left out on purpose). with the
@@ -303,7 +308,8 @@ broke; if nothing was configured it says that instead.
 ## docs
 
 - [setup-cloud.md](docs/setup-cloud.md) — aws, step by step
-- [setup-onprem.md](docs/setup-onprem.md) — own iron and kubernetes, step by step
+- [setup-onprem.md](docs/setup-onprem.md) — vmware and kubernetes, step by step
+- [setup-proxmox.md](docs/setup-proxmox.md) — proxmox ve, step by step
 - [iam.md](docs/iam.md) — the read-only role
 - [configuration.md](docs/configuration.md) — every `clont.yaml` key
 - [findings.md](docs/findings.md) — what it watches and how

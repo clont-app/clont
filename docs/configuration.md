@@ -4,9 +4,11 @@ setting it up from scratch, step by step:
 
 - **[setup-cloud.md](setup-cloud.md)** — aws: the role, the cost and
   usage report, the first scan, helm or docker.
-- **[setup-onprem.md](setup-onprem.md)** — own iron: the vcenter
+- **[setup-onprem.md](setup-onprem.md)** — vmware: the vcenter
   read-only account, the rate card, kubernetes as a source. also covers running
   both estates in one release.
+- **[setup-proxmox.md](setup-proxmox.md)** — proxmox ve: the read-only token, the rate
+  card, backups, a datacenter manager.
 
 the reference below is the same keys, one by one.
 
@@ -20,8 +22,22 @@ beats both.
 - cloud access (`role_arn`) lives in the config, not on the command line. see
   [docs/iam.md](iam.md).
 
-the yaml is the only source of truth — no field is overridable by an env var. the
-one env var clont reads is `CLONT_CONFIG`, and it just points at the file.
+the yaml is the only source of truth — no field is overridable by an env var.
+`CLONT_CONFIG` just points at the file.
+
+a few more env vars are for a first look. a site from the env counts only while the yaml
+has no `onprem:`, your current aws creds only while it names nothing at all:
+
+| env var | what it does |
+|---|---|
+| `CLONT_VSPHERE_HOST`, `_USER`, `_PASSWORD` | one vcenter, as a site called `vcenter` |
+| `CLONT_PVE_HOST`, `_USER`, `_PASSWORD` | one proxmox cluster, as a site called `proxmox` |
+| `CLONT_VSPHERE_CA_BUNDLE`, `CLONT_PVE_CA_BUNDLE` | pem of a private ca |
+| `CLONT_VSPHERE_INSECURE`, `CLONT_PVE_INSECURE` | `1` skips the certificate check |
+| `CLONT_AWS_REGIONS` | regions to scan with your current aws creds, comma separated |
+| `CLONT_AWS_CURRENT_CREDS` | `0` leaves your current aws creds alone |
+
+a site from the env is priced off a default card per host, and the report says so.
 
 ## the settings
 
@@ -51,7 +67,8 @@ the same `role_arn` (or the same cur) read the same data twice, so every event,
 spend line and notification comes out twice, once per alias. split environments
 inside one account with tags (`finops.nonprod_tags`), not with aliases.
 
-- `role_arn` (str, **required**) — the read-only role clont assumes (via irsa on eks).
+- `role_arn` (str, default `null`) — the read-only role clont assumes (via irsa on
+  eks). left out, it uses the credentials it runs with as they are.
 - `regions` (list of str, default `[]`) — regions to query.
 - `external_id` (str, default `null`) — sts external id, if you use one.
 - `cur` (map, default `null`) — your cost and usage report in s3, the free spend
@@ -87,31 +104,75 @@ with the rest. it only gives up if *no* account authenticates.
 - `clusters` (map, default `{}`) — per-cluster `rate_card` / `weights` that
   override the site's, line by line. optional: clont finds the clusters itself,
   this only prices the ones that differ. two datacenters behind one vcenter can
-  each hold a `prod` cluster, so `DC0/prod` is accepted as a key.
-- `inventory` (map, default `null`) — where to read the site:
-  `kind` (`vsphere` or `proxmox`), `endpoint` (host, no scheme), `username`, exactly one of
-  `password` / `password_env`, `port` (default `443`), `verify_ssl` (default
-  `true`), `ca_bundle` (a private ca, instead of turning tls off) and
-  `usage_window_days` (default `14`, max `30` — `0` reads no perf counters, and
-  then every vm is billed what it reserved with no idle / rightsize advice) and
-  `browse` (default `true` — the daily waste pass lists vmdk/vmx files for
-  datastore gc, which needs `Datastore.Browse`; without the grant it warns and the
-  storage gap stays a size, `false` skips the browse tasks), `tag_keys` (proxmox
-  only, default `[owner, team, env, environment, cost-center, costcenter, app,
-  project]` — the keys a flat guest tag is split on, `owner-alice` -> owner=alice,
-  see [setup-onprem.md](setup-onprem.md#proxmox-ve-instead-of-vcenter)) and `cns_clusters`
-  (cns container cluster id -> `kubernetes:` cluster name, required for
-  `cns-leftover`: map an id only if no other cluster runs with it, clont can't
-  tell two clusters with one csi `cluster-id` apart), `backfill` (proxmox only,
-  default `true` — the spend window's past days are put back off each node's and
-  guest's month rrd, so the first run has a month to date; `false` prices the pass's
-  own day only). every other `onprem:` site
-  is read as a peer, so a datastore two vcenters (or a vcenter and a standalone
-  esxi host) share keeps both sides' files live in datastore gc. a site with no
-  `inventory` (or one that didn't come up) is a peer clont can't read, so gc
-  findings say low confidence.
-  leaving `inventory` out is fine: the site is priced and idle, which is the
-  normal state while the read-only account is still being granted.
+  each hold a `prod` cluster, so `DC0/prod` is accepted as a key. `nodes` under a
+  cluster gives single nodes a card of their own, the rules are in
+  [setup-onprem.md](setup-onprem.md#4-write-clontyaml).
+- `inventory` (map, default `null`) — where to read the site, next block. leaving it
+  out is fine: the site is priced and idle, which is the normal state while the
+  read-only account is still being granted.
+- `subscription`, `network`, `backup` (maps) — proxmox only, below.
+
+every other `onprem:` site is read as a peer, so a datastore or storage two sites share
+keeps both sides' disks live. a site with no `inventory` (or one that didn't come up) is
+a peer clont can't read, then the findings on what it may share say low confidence.
+
+`inventory`:
+
+- `kind` (enum, default `vsphere`) — `vsphere` or `proxmox`.
+- `endpoint` (str, **required**) — host, no scheme.
+- `username` (str, **required**) and exactly one of `password` / `password_env`. on
+  proxmox `user@realm!token` is an api token and the password is its secret.
+- `port` (int, default `443`, on proxmox `8006`, through pdm `8443`).
+- `verify_ssl` (bool, default `true`) and `ca_bundle` (str, default `null`) — the pem
+  of a private ca, instead of turning tls off.
+- `usage_window_days` (int, default `14`, max `30`) — `0` reads no usage, and then
+  every vm is billed what it reserved with no idle / rightsize advice.
+- `browse` (bool, default `true`) — on vsphere the daily waste pass lists vmdk/vmx files
+  for datastore gc, which needs `Datastore.Browse`; without the grant it warns and the
+  storage gap stays a size. on proxmox it is the leftover volume check. `false` skips
+  either.
+- `cns_clusters` (map, default `{}`) — vsphere: cns container cluster id ->
+  `kubernetes:` cluster name, required for `cns-leftover`. map an id only if no other
+  cluster runs with it, clont can't tell two clusters with one csi `cluster-id` apart.
+- `tag_keys` (list, default `[owner, team, env, environment, cost-center, costcenter,
+  app, project]`) — proxmox: the keys a flat guest tag is split on, `owner-alice` ->
+  owner=alice.
+- `shared_storages` (list, default `[]`) — proxmox: storage ids a cluster clont doesn't
+  read also uses. no volume on them is called a leftover.
+- `backfill` (bool, default `true`) — proxmox: the spend window's past days are put back
+  off each node's and guest's month rrd, so the first run has a month to date. a day every
+  node was off counts, the card is paid then too. `false` prices the pass's own day only.
+- `via` (enum, default `direct`) — proxmox: `pdm` reads every pve remote of a proxmox
+  datacenter manager, `endpoint` is the pdm then and each remote is a site called
+  `<site>/<remote>`.
+- `remotes` (list, default `[]`) — with `via: pdm`, only these.
+
+`subscription`, what proxmox support costs:
+
+- `community` / `basic` / `standard` / `premium` (default `120` / `370` / `550` /
+  `1100`) — eur per cpu socket per year.
+- `eur_rate` (default `null`) — one euro in the card's currency. set, the subscriptions
+  are the card's `licenses` line unless it has one. unset, they are reported only.
+- `renew_days` (int, default `30`) — how early a due date is a finding.
+
+`network`, each guest's traffic a day:
+
+- `meter` (bool, default `true`) — put it on the guest's cost record.
+- `price_in_gib` / `price_out_gib` (default `0`) — set, a `network` spend line per guest
+  a day on top of the card. pve counts all traffic on a guest's nics, so price only a
+  transit bill the card doesn't have.
+
+`backup`, a proxmox backup server:
+
+- `endpoint` (str, **required**), `username` (str, **required**), `password` /
+  `password_env`, `port` (default `8007`), `verify_ssl`, `ca_bundle` — as in `inventory`.
+- `datastores` (list, default `[]`) — only these, all of them when empty.
+- `namespaces` (list, default `[]`) — a backup server several sites share: the namespaces
+  that are this one's. the split still counts every group. let one site name none: it has
+  every namespace no other site names, and bills the free space and the part of a site that
+  has no `rate_card`.
+- `rate_card` (map, default `null`) — what the box costs a month, same lines as above,
+  split over the guests by the size of their backups. left out, sizes are reported only.
 
 **`kubernetes.<cluster>`** — one entry per cluster.
 
@@ -233,8 +294,10 @@ own iron:
   is `old-vm-snapshot`. vmware's own advice is 72h. `0` flags every snapshot.
 - `onprem_gc_min_age_days` (float, default `7`) — a datastore file modified more
   recently than this is live, never `orphaned-vmdk` or `unregistered-vm`. covers
-  vmotion, clones and backup hot-add in flight. on proxmox the same for a volume's
-  create time: never `orphan-volume` or `stray-volume` before it.
+  vmotion, clones and backup hot-add in flight. on proxmox it is how long clont has to
+  see a volume unused before it is an `orphan-volume` or `stray-volume`.
+- `onprem_backup_orphan_days` (float, default `7`) — an `orphan-backup` is one whose
+  guest is gone and whose newest snapshot is older than this.
 - `onprem_gc_keep` (list, default `[]`) — datastore paths gc never calls garbage,
   the on-prem `clont:keep`. `[san-01] golden/` pins one folder on one datastore,
   `golden/` the same folder on any of them, globs work in the path (`tmpl-*/`).

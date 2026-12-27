@@ -49,13 +49,18 @@ where that lives today:
   new collector is one decorated class (`public_ipv4` was exactly that).
 - `clont/providers/` — read-only auth and the parsing helpers collectors share.
   `aws/` is refreshable assume-role, multi-account, per-region clients;
-  `onprem/` is one vcenter pass (the wire in `vsphere.py`, the arithmetic in
-  `inventory.py`, perf counters in `metrics.py`) kept free of vsphere types so
-  proxmox / libvirt can fill the same dicts later; `k8s/` is nodes, pods, pvcs
-  and a usage source (metrics-server or prometheus).
+  `onprem/` is one pass over a site, a vcenter (`vsphere.py`) or a proxmox cluster
+  (`proxmox.py`, or through a datacenter manager in `pdm.py`). both fill the same
+  host, vm and datastore records in `inventory.py`, so nothing after them asks which
+  one it was. for proxmox `history.py` puts past days back off the rrd, `pbs.py` reads
+  the backup server and `wire.py` is their one https call: it never follows a redirect
+  with the token. `k8s/` is nodes, pods, pvcs and a usage source (metrics-server or
+  prometheus).
 - `clont/finops/onprem/` — the rate card (`rates.py`, `config.py`), the cost
-  records (`costs.py`), the waste pass (`waste.py`), datastore gc (`gc.py`,
-  `layoutEx` against the datastore browse) and csi leftovers (`cns.py`).
+  records (`costs.py`), the waste pass (`waste.py`), and what nothing uses any more:
+  datastore gc (`gc.py`, `layoutEx` against the datastore browse) and csi leftovers
+  (`cns.py`) on vmware, volumes (`volumes.py`) and backups (`backups.py`) on proxmox,
+  plus proxmox subscriptions (`subscription.py`).
   **a pool is a cluster**:
   hardware generations and licensing differ per cluster, and a site average hides
   the comparison the report exists for.

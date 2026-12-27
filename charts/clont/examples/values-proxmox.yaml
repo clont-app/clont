@@ -1,0 +1,71 @@
+# quick start: a proxmox ve cluster, no aws anywhere
+#
+#   kubectl create ns clont
+#   kubectl -n clont create secret generic clont-pve --from-literal=token='...'
+#   kubectl -n clont create configmap clont-pve-ca --from-file=pve-root-ca.pem
+#   helm install clont oci://ghcr.io/clont-app/charts/clont -n clont \
+#     -f values-proxmox.yaml                # see docs/setup-proxmox.md
+#
+# the token is a read-only one (PVEAuditor). there is no invoice to read, so you give
+# the monthly cost of the cluster and clont divides it by the capacity it measures.
+
+# clont doesn't read the cluster it runs in here. true when its nodes are vms on this
+# proxmox, together with the `kubernetes:` block below
+rbac:
+  create: false
+
+# inventory.password_env names this var, the secret never goes in the config
+env:
+  - name: LAB_PVE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: clont-pve
+        key: token
+
+# pve signs its own certificates, so clont needs its ca. outside /etc/clont, that path is
+# the config mount
+extraVolumes:
+  - name: pve-ca
+    configMap:
+      name: clont-pve-ca
+extraVolumeMounts:
+  - name: pve-ca
+    mountPath: /etc/clont-ca
+    readOnly: true
+
+config:
+  interval_seconds: 300
+  lookback_days: 1
+  log_level: info
+
+  onprem:
+    lab:
+      inventory:
+        kind: proxmox
+        endpoint: pve-1.lab.local      # any node, no scheme
+        username: clont@pve!ro         # user@realm!token
+        password_env: LAB_PVE_TOKEN
+        ca_bundle: /etc/clont-ca/pve-root-ca.pem
+        usage_window_days: 14          # 0 = no usage read, no idle/rightsize advice
+      # monthly cost of the whole cluster, your money
+      rate_card:
+        hardware_capex: 36000
+        lifetime_months: 60
+        power_and_cooling: 240
+        rack_and_network: 150
+      weights: {cpu: 0.5, ram: 0.3, storage: 0.2}
+
+  # kubernetes:
+  #   apps:
+  #     priced_by: lab                 # the site whose vms these nodes are
+  #     in_cluster: true               # needs rbac.create: true
+
+  finops:
+    budgets:
+      - account: lab
+        monthly_limit: 1000
+
+  channels:
+    log:
+      repeat_hours: 3
+      min_severity: info

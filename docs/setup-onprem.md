@@ -1,8 +1,10 @@
-# quick start: your own iron
+# quick start: vmware
 
 follow this top to bottom and you end up with an agent that watches your own
 vmware (and the kubernetes clusters on it), tells you what it costs and where the
 waste is. no aws anywhere. about 30 minutes.
+
+on proxmox? take [setup-proxmox.md](setup-proxmox.md) instead.
 
 **nothing here changes your infrastructure.** the vcenter account is read-only and
 clont only ever reads.
@@ -290,17 +292,14 @@ docker run -d --name clont --restart unless-stopped \
 docker logs -f clont
 ```
 
-**kubernetes, with helm** — the chart isn't published to a registry yet, so
-install from a checkout:
+**kubernetes, with helm** — start from
+[values-onprem.yaml](../charts/clont/examples/values-onprem.yaml), change the site alias,
+the rate card and the vcenter endpoint:
 
 ```sh
-git clone https://github.com/clont-app/clont && cd clont
-cp charts/clont/examples/values-onprem.yaml my-values.yaml
-# edit my-values.yaml: the site alias, the rate card, the vcenter endpoint
-
 kubectl create ns clont
 kubectl -n clont create secret generic clont-vsphere --from-literal=password='...'
-helm install clont ./charts/clont -n clont -f my-values.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont -f values-onprem.yaml
 helm test clont -n clont       # checks the config the pod mounted, no api calls
 kubectl -n clont logs deploy/clont -f
 ```
@@ -350,267 +349,8 @@ in it is a secret** — on kubernetes put the whole yaml in a Secret and point
 
 ## proxmox ve instead of vcenter
 
-same steps, a different `inventory:` block. nothing extra to install — the
-proxmox reader is plain https, `pip install clont` is enough (add `[k8s]` for
-clusters).
-
-a read-only api token, on any node:
-
-```sh
-pveum user add clont@pve
-pveum acl modify / -user clont@pve -role PVEAuditor
-pveum user token add clont@pve ro --privsep 0   # prints the secret once
-```
-
-`--privsep 0` lets the token use the user's `PVEAuditor` grant. with
-`--privsep 1` it holds nothing until you grant the token itself the role.
-
-```yaml
-onprem:
-  lab:
-    inventory:
-      kind: proxmox
-      endpoint: pve-1.lab.local        # any node of the cluster, no https://
-      username: clont@pve!ro           # user@realm!tokenid, the `!` makes it a token
-      password_env: LAB_PVE_TOKEN      # the token secret
-      ca_bundle: /path/to/pve-ca.pem   # /etc/pve/pve-root-ca.pem on a node
-      usage_window_days: 14
-    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}
-```
-
-- port defaults to 8006. a plain user (`clont@pve`, no `!`) works too, with its
-  password — clont then logs in for a ticket, the only non-get it makes.
-- a first look needs no yaml at all: `CLONT_PVE_HOST` (a node, `host:port` if not
-  8006), `CLONT_PVE_USER` (the token id) and `CLONT_PVE_PASSWORD` (its secret) make
-  one site called `proxmox`, priced off a default per-node card with no licence
-  line, and the report says so. `CLONT_PVE_CA_BUNDLE=/etc/pve/pve-root-ca.pem` for
-  pve's own ca, or `CLONT_PVE_INSECURE=1`. ignored once the yaml has `onprem:`.
-- the cluster is one pool, a node on its own is its own. an offline node still
-  counts, as a powered-off host.
-- a shared storage (ceph, nfs) is one datastore, `local-lvm` is one per node.
-  storages that can't hold guest disks (iso/backup only) aren't counted.
-- usage comes from each guest's rrd (week or month series), so idle/rightsize
-  work.
-- a thin lvm or zfs disk is billed on what it holds, off the node report (data% of
-  the lv, a zvol's refer), not its size; an inactive thin lv prints no data% and bills
-  its size, so does ceph rbd. the report is seconds of work on a node, so a pass that
-  only bills reuses one up to 6 hours old; the waste pass reads it fresh.
-- a storage replication job's copy on another node is its guest's space, in its disk
-  figure, and the record says `replicated_to`.
-- `thin-overcommit` works on proxmox: what every disk on a storage may grow to comes
-  off the guest configs. a hyperconverged ceph says its copies and raw size; pve reports
-  rbd after replication, and two pools on one crush root count their free space once.
-- snapshots are sized where the storage says: a ram state's volume (lvm, zfs) and a
-  disk's snapshots on a sparse zfs pool or a container subvol (`zfs list` used minus
-  refer, off the node report). lvm-thin, ceph rbd and qcow2 don't say, so the
-  `old-vm-snapshot` finding names them and prices nothing there.
-- the first run already has a month to date: the spend window's past days are put
-  back off the same rrd (who existed, what ran, at what size), one read per node and
-  guest a day. `inventory.backfill: false` turns it off.
-- the same rrd meters each guest's traffic a day: `net_in_gib` and `net_out_gib` on
-  its cost record, its nics' bytes summed over the day's slots. pve counts every byte,
-  the guests on the same bridge too, so it is a meter of what a guest moved and not an
-  internet egress bill. a price per GiB makes it a `network` spend line per guest a
-  day, on top of the card, so set one only for what the card doesn't already pay (a
-  metered transit bill). `network.meter: false` turns the meter off:
-
-  ```yaml
-  onprem:
-    lab:
-      network:
-        price_out_gib: 0.02     # in the card's currency
-        price_in_gib: 0
-  ```
-- a proxmox backup server is read with its own read-only token: every datastore's
-  size and every backup group in it, what each guest keeps there (`backup_snapshots`,
-  `backup_logical_gib`, `backup_newest` on its cost record). give the box a card and
-  it is split over the guests: each datastore's share of the capacity, its used part
-  over its groups by logical size (every snapshot's size, summed, what it would take
-  without dedup), its free part a `headroom` line. no chunk is any one backup's, so
-  that split is the one a dedup store has. a group no guest here or at a peer `onprem:`
-  site has is `orphan-backup` once its newest snapshot is a week old
-  (`onprem_backup_orphan_days`); a vmid pve gave a new guest after the old one's last
-  backup is one too, the backups' notes name the old guest. its price is the most
-  removing it gives back: pbs's gc frees only the chunks no other backup shares.
-
-  the token: `DatastoreAudit` on `/datastore`, for the user and for its token (a pbs
-  token can do only what both have). it lists snapshots and sizes and can't read a
-  backup or remove one:
-
-  ```bash
-  proxmox-backup-manager user create clont@pbs
-  proxmox-backup-manager user generate-token clont@pbs ro
-  proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id clont@pbs
-  proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id 'clont@pbs!ro'
-  ```
-
-  ```yaml
-  onprem:
-    lab:
-      backup:
-        endpoint: pbs.lab.local     # port 8007
-        username: clont@pbs!ro
-        password_env: CLONT_PBS_TOKEN
-        rate_card:                  # optional: no card, the sizes are metered only
-          hardware_capex: 24000
-          lifetime_months: 60
-          power_and_cooling: 80
-        # namespaces: [lab]         # a pbs several clusters share, this site's part
-  ```
-
-  a pbs that several clusters back up to keeps each in its own namespace: name this
-  site's, and its groups are its own while the split still counts every group. the
-  free space is then the line of the site that names none. a pbs that can't be read is
-  a warning, the pass bills without it.
-- an lxc is billed on its `cores`. one with only a `cpulimit` is billed on that
-  fraction (1.5 cores). one with neither may use every core of its node and holds
-  none, so it is billed on its p95 cores once measured, and on ram and disk only
-  before that (two days of rrd). its cost record says which (`cpu_rule`: `cpulimit`,
-  `p95`, `ram+disk`, and `billed_vcpu`), and idle is judged on the share of one core
-  it used, not of the node.
-- not on proxmox yet: template clone history, cns.
-
-**subscriptions.** each node's support subscription is read with PVEAuditor
-(`/nodes/<node>/subscription`): its level, how many sockets the key covers, and its
-due date. pve hands the key itself to an auditor too; clont reads the socket count off
-it and keeps nothing of it. the pool's cost record says what it found
-(`subscription: standard=2,notfound=1`, sockets, the earliest due date) and what it
-costs a year at proxmox's list price, in eur. findings: a cluster that mixes levels
-(proxmox supports a cluster only when every node has the same one), a node whose
-subscription lapsed, and one due within 30 days.
-
-the list price is eur and the card isn't, so the subscriptions go on a pool's card only
-when you say what a euro is in it. then they are its `licenses` line, unless the card
-has one of its own:
-
-```yaml
-onprem:
-  lab:
-    subscription:
-      eur_rate: 1.17          # one eur in the card's currency
-      standard: 550           # eur per socket per year, defaults are the 2026 list:
-                              # community 120, basic 370, standard 550, premium 1100
-      renew_days: 30
-```
-
-**leftover volumes.** pve names every guest volume for its guest
-(`vm-101-disk-0`), so the waste pass checks each listed volume against what
-every guest points at — its disks, `unusedN`, cloud-init, saved vm state, every
-snapshot's config and its pending changes:
-
-- `unused-disk` — a guest's `unusedN`: detached, kept, still holding space.
-  read off the config.
-- `orphan-volume` — named for a vmid no guest in the cluster has.
-- `stray-volume` — named for a guest that exists and points at it from nowhere:
-  a failed disk move, the copy a migration left on the old node, an import never
-  attached.
-
-all of it works with PVEAuditor, and clont asks for nothing more. pve's content
-list hides guest volumes from a read-only token, so clont reads the node report
-instead (`/nodes/<node>/report`, Sys.Audit): its `lvs` and `zfs list` name every
-volume on **lvm, lvm-thin and zfs** storage, with what it holds. a thin volume
-that isn't active prints no fill level, only its full size: that leftover says
-"up to" that size and counts $0. two storage ids on one thin pool, volume group or
-zfs pool list each other's volumes, and a guest names only one of them, so neither
-is judged. **ceph rbd and other storages aren't
-judged**: only a token that may change disks gets their guest volumes, and clont
-stays read-only, so it says which storages it skipped and `unaccounted-storage`
-keeps their size. a token that already holds more (an admin token) gets the
-whole content list and those storages too; clont still only reads.
-
-clont judges volumes and backups only with `VM.Audit` on `/vms` (every guest
-visible) and on each vmid it would call an orphan, which PVEAuditor on `/` gives. a storage whose
-list misses a disk some guest names is not judged either: the list is short, so
-it may be short a leftover too.
-
-what is never a leftover: a volume younger than `onprem_gc_min_age_days`, any
-volume of a guest that is locked, named by a running task, on an offline node
-or whose config or snapshot list didn't read, a linked clone's base, a replication job's copy on
-its target node. the report keeps no create time (nor do ceph rbd and zfs), so
-the age is how long clont has seen nothing point at a volume: the daemon
-remembers, a one-shot run (or the first week after a restart) judges nothing.
-an `unusedN` a snapshot still names says which snapshot: pve frees it only once
-that snapshot is gone. no finding says delete; each says what to check first.
-
-**shared storage and other clusters.** a pve cluster only knows its own guests,
-so a lun, nfs export or ceph pool a second cluster also uses shows that cluster's
-disks as orphans. clont handles it three ways:
-
-- configure the other cluster as another `onprem:` site. its guests' disks on a
-  storage both reach count as live. the storages are matched by what they point at,
-  not by name: server and export for nfs/cifs/glusterfs, portal and target for
-  iscsi, the lun's wwid and vg for lvm on it, monitors and pool for an external
-  ceph. a peer site that can't be read puts `low confidence: site X wasn't read`
-  on every finding on shared storage.
-- a cluster clont doesn't read: list the storage, and it isn't judged at all —
-  its volumes count as live.
-
-  ```yaml
-  inventory:
-    kind: proxmox
-    shared_storages: [san]   # storage ids as in storage.cfg
-  ```
-- otherwise every leftover on shared storage carries the doubt that a guest of
-  another cluster may use it.
-
-a vmid can be reused: delete guest 195, keep its disk on a storage the delete
-didn't reach, and a new guest 195 seems to own it. qemu writes a guest's create
-time into its config (`meta: ctime`), so a volume clont saw before its guest was
-made says the vmid was likely reused (lxc keeps no create time, so no doubt there).
-pve keeps a destroyed guest's rrd too, so the days before a qemu guest was made
-are not billed to it, whatever its vmid's rrd holds.
-
-**owners from tags and pools.** proxmox tags have no key, so clont splits each
-on a known key and a `-_.+:=` separator: `owner-alice` is owner=alice,
-`cost-center-42` is cost-center=42 (the longest key wins). a tag with no known
-key (`web`) stays on the resource but is no showback dimension. the guest's pool
-is `pool=<name>` and its tenant: routing takes the owner tag, then the pool, then
-the cluster. the keys are `inventory.tag_keys`, default `[owner, team, env,
-environment, cost-center, costcenter, app, project]`; set your own when your
-tags say `squad-x`:
-
-```yaml
-    inventory:
-      kind: proxmox
-      tag_keys: [squad, env, cost-center]
-finops:
-  required_tags: [squad, pool]    # showback per squad and per pool, untagged named
-```
-
-**several clusters, or a datacenter manager.** every cluster can be its own
-`onprem:` site, with its own token. a proxmox datacenter manager (1.2 or later)
-does it with one: clont reads every pve remote it manages through it, still only
-gets. on the pdm, in its access control: a user `clont@pdm`, an api token `ro` for
-it, and the `ResourceAuditor` role on `/resource` (propagate) for the user and for
-the token. pdm reads each cluster with the token its remote was added with, clont
-needs nothing more of that one than `PVEAuditor`.
-
-```yaml
-onprem:
-  lab:
-    inventory:
-      kind: proxmox
-      via: pdm
-      endpoint: pdm.lab.local          # port 8443
-      username: clont@pdm!ro           # a token, pdm takes no password login here
-      password_env: LAB_PDM_TOKEN
-      ca_bundle: /path/to/pdm-ca.pem
-      # remotes: [lab-pve]             # unset, every pve remote pdm has
-    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}
-```
-
-- each remote is a site of its own, `lab/<remote>`: vmid 100 is in every cluster.
-  it has the same pool, id and prices as reading that cluster directly, and the
-  site's `clusters.<name>` cards go by cluster name as before. a remote added to pdm
-  later is read from the next start. a kubernetes cluster says `priced_by: lab/<remote>`.
-- the rrd is pdm's own: usage, the past days and the traffic meter reach back to when
-  the remote was added to pdm.
-- pdm doesn't pass a node's report, a storage's volume list or the storage config
-  through: a thin disk bills its size, ceph says no copies, a shared storage isn't
-  matched with a peer's, and no leftover volume is judged (each storage says why).
-  `unused-disk` and the rest work.
-- a `backup:` block needs `remotes:` with the one cluster that pbs backs up: a pbs
-  group names a vmid, not a cluster.
+it has its own page: [setup-proxmox.md](setup-proxmox.md). the rate card, kubernetes and
+notifications work as described here.
 
 ## both aws and your own iron
 

@@ -10,7 +10,7 @@ fullnameOverride: ""
 # clont.yaml itself, rendered into a ConfigMap and mounted at /etc/clont
 # every key is the one documented in clont.example.yaml — nothing is renamed here
 # anything secret (slack/discord webhook, telegram token, api.api_key, a vsphere
-# password) does NOT belong in here: see `existingSecret` below
+# password, a proxmox token) does NOT belong in here: see `existingSecret` below
 config:
   interval_seconds: 300
   lookback_days: 1
@@ -41,11 +41,11 @@ serviceAccount:
   annotations: {}
 
 # read-only ClusterRole for a `kubernetes:` source with in_cluster: true
-# off is fine when clont only watches aws / vmware
+# off is fine when clont only watches aws / vmware / proxmox
 rbac:
   create: true
 
-# extra env, e.g. the vsphere password behind inventory.password_env
+# extra env, e.g. the vsphere password or proxmox token behind inventory.password_env
 env: []
   # - name: DC1_VSPHERE_PASSWORD
   #   valueFrom:

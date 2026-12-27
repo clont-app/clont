@@ -4,25 +4,22 @@ runs the agent as a single-replica Deployment: config from a ConfigMap (or a
 Secret you manage), an optional read-only ClusterRole for `kubernetes:` sources,
 and nothing listening on a port.
 
-not published to a registry yet, so install it from a checkout:
-
 ```sh
-git clone https://github.com/clont-app/clont && cd clont
-helm install clont ./charts/clont -n clont --create-namespace -f my-values.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont --create-namespace \
+  -f my-values.yaml
 helm test clont -n clont          # validates the mounted config, no api calls
 ```
 
 new to this? the step-by-step guides are
-[docs/setup-cloud.md](../../docs/setup-cloud.md) and
-[docs/setup-onprem.md](../../docs/setup-onprem.md).
+[docs/setup-cloud.md](../../docs/setup-cloud.md),
+[docs/setup-onprem.md](../../docs/setup-onprem.md) (vmware) and
+[docs/setup-proxmox.md](../../docs/setup-proxmox.md).
 
 ## quick start
 
-three ready values files in [examples/](examples/) — copy one, change the
-aliases, the account ids and the rate card, install. the full setup — what to
-grant, what to write in the config, how to prove the access before deploying — is
-in [docs/setup-cloud.md](../../docs/setup-cloud.md) and
-[docs/setup-onprem.md](../../docs/setup-onprem.md).
+four ready values files in [examples/](examples/) — copy one, change the
+aliases, the account ids and the rate card, install. what to grant, what to write in
+the config and how to prove the access before deploying is in the guides above.
 
 ### cloud (aws)
 
@@ -33,10 +30,11 @@ else; the role's policy is in [docs/iam.md](../../docs/iam.md). `rbac.create` is
 off, nothing reads the cluster.
 
 ```sh
-helm install clont ./charts/clont -n clont --create-namespace -f values-cloud.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont --create-namespace \
+  -f values-cloud.yaml
 ```
 
-### on-prem (no aws at all)
+### vmware (no aws at all)
 
 [`values-onprem.yaml`](examples/values-onprem.yaml) — a vsphere site plus the
 cluster clont runs in. there is no invoice to read, so you write the monthly cost
@@ -48,7 +46,20 @@ the same as on aws. needs the vcenter password as a secret and
 ```sh
 kubectl create ns clont
 kubectl -n clont create secret generic clont-vsphere --from-literal=password='...'
-helm install clont ./charts/clont -n clont -f values-onprem.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont -f values-onprem.yaml
+```
+
+### proxmox (no aws at all)
+
+[`values-proxmox.yaml`](examples/values-proxmox.yaml) — a proxmox ve cluster, priced
+the same way. needs a read-only api token as a secret and the cluster's own ca as a
+configmap. `rbac.create` is off, nothing reads the cluster clont runs in.
+
+```sh
+kubectl create ns clont
+kubectl -n clont create secret generic clont-pve --from-literal=token='...'
+kubectl -n clont create configmap clont-pve-ca --from-file=pve-root-ca.pem
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont -f values-proxmox.yaml
 ```
 
 ### both
@@ -77,8 +88,9 @@ them. three ways in, pick one:
 
 **secrets go in a Secret.** slack/discord webhooks, a telegram token and
 `api.api_key` live inside that yaml, so a config carrying them belongs in
-`existingSecret`, not in `values.yaml`. a vsphere password is the exception —
-`inventory.password_env` names an env var, which `env:` fills from a secretKeyRef.
+`existingSecret`, not in `values.yaml`. a vsphere password or a proxmox token is the
+exception — `inventory.password_env` names an env var, which `env:` fills from a
+secretKeyRef.
 
 ```yaml
 env:
@@ -112,7 +124,7 @@ config:
       in_cluster: true
 ```
 
-`rbac.create: false` when clont only watches aws or vmware — the role buys
+`rbac.create: false` when clont only watches aws, vmware or proxmox — the role buys
 nothing then.
 
 ## notes
@@ -140,7 +152,7 @@ nothing then.
 | `configKey` | `clont.yaml` | key inside that object |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | irsa goes in the annotations |
 | `rbac.create` | `true` | read-only ClusterRole + binding |
-| `env` / `envFrom` | `[]` | extra env, e.g. a vsphere password |
+| `env` / `envFrom` | `[]` | extra env, e.g. a vsphere password or a proxmox token |
 | `args` | `["run"]` | the daemon |
 | `resources` | 50m/128Mi, limit 512Mi | |
 | `extraVolumes` / `extraVolumeMounts` | `[]` | e.g. a private ca bundle, mounted outside `/etc/clont` |

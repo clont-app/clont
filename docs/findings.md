@@ -47,7 +47,7 @@ previous **same-weekday** spend, so quiet weekends and busy mondays don't look
 like spikes.
 
 your own iron has no invoice to read, so its spend comes from a rate card you
-write — see [own iron](#own-iron-vmware-for-now) below. same records, same
+write — see [own iron](#own-iron-vmware-and-proxmox) below. same records, same
 digest, spike, forecast and budgets.
 
 ## budgets and forecast
@@ -140,7 +140,7 @@ the same event pipeline:
 - **agent spend** — what an ai agent costs all in, read off the cur and never
   priced per token. see [agent spend](#agent-spend) below.
 
-- **own iron and kubernetes** — another 15 kinds of finding on your own hardware
+- **own iron and kubernetes** — another 22 kinds of finding on your own hardware
   and 7 that only a cluster can see. both have their own sections below.
 
 thresholds, the non-prod tag convention and the required-tag list are all
@@ -211,7 +211,7 @@ when the row carries an agent tag.
 with agents around (an agent tag, a bedrock agent, an opensearch serverless
 collection) and no cur found, startup says so instead of reporting nothing.
 
-## own iron (vmware, for now)
+## own iron (vmware and proxmox)
 
 a datacenter sends you no invoice, so there is nothing to read. clont doesn't
 guess a price either: **you write down what a pool costs per month, clont
@@ -232,56 +232,71 @@ the lines are `hardware_capex` + `lifetime_months` (or a monthly
 printed next to every number they produced.
 
 **how it reads the site.** one pass over vcenter (or a standalone esxi host)
-under the built-in **Read-Only** role — clusters, hosts, vms and datastores, a
-few property reads, no agent inside a guest. with `usage_window_days` above zero
-it also reads perf counters and keeps a **p95 per vm**, which is the only reason
-idle and rightsize advice is possible. a vm it couldn't measure is simply not
-advised about: an absent measurement is not zero usage.
+under the built-in **Read-Only** role, or over a proxmox cluster's api with a
+**PVEAuditor** token — clusters, hosts, vms and datastores, no agent inside a guest.
+with `usage_window_days` above zero it also reads perf counters (proxmox: each guest's
+rrd) and keeps a **p95 per vm**, which is the only reason idle and rightsize advice is
+possible. a vm it couldn't measure is simply not advised about: an absent measurement
+is not zero usage.
 
 **what the money looks like.** a daily cost record per vm — so showback, the
 digest, spikes, forecast and budgets all work with no changes — plus a
 `headroom` line for the slice of the cluster nobody is using. you pay for the
 whole cluster whether it's full or not, and without that line the site total
 would come out under the real bill. a vm is billed what it **reserved** and for
-the disk it **occupies**, never the thin promise.
+the disk it **occupies**, never the thin promise. what that means for a proxmox
+container and for each kind of storage: [setup-proxmox.md](setup-proxmox.md#what-a-guest-costs).
 
 a pass sees the site as it is now, so on vsphere the spend window has one day in it.
 proxmox keeps a month of rrd per node and guest, so there the window's earlier days
 are put back off it (records with `source: rrd`): a guest made since is left out of
 the days before it, one shut down is billed its disk only from the day it mostly ran
 no more, a qemu guest has the cpu and ram it had that day. the card, the disks and an
-lxc's cpu rule are today's, a day before the rrd reaches has no spend at all, and a
-guest deleted since is in nobody's line, its share stays in `headroom`.
+lxc's cpu rule are today's. a day every node was off costs the same, with every guest off.
+days before the first rrd have no spend, and a guest deleted since is in nobody's line, its
+share stays in `headroom`.
+
+**both**
 
 | finding | what it is |
 |---|---|
-| `stopped-vm` | powered off, still holding its disk blocks |
-| `template-disk` | same, for a golden image nobody is going to boot. on a vcenter it adds `last cloned <date>` or `never cloned in the last N days of event history` (N = how far back vcenter still holds events) — none for a template younger than that, or on a standalone esxi |
+| `stopped-vm` | powered off, still holding its disk blocks. on proxmox it says "up to" where pve doesn't say how full a disk is, and a guest on a node that is down is `unknown` and not one of these |
+| `template-disk` | same, for a golden image nobody is going to boot. not a proxmox template linked clones live on. on a vcenter it adds `last cloned <date>` or `never cloned in the last N days of event history` (N = how far back vcenter still holds events) — none for a template younger than that, or on a standalone esxi |
 | `idle-vm` | powered on, ran at nothing all window — on cpu **and** ram. a proxmox lxc with no core limit is idle on the share of one core it used |
 | `rightsize-vm` | busy enough to keep, more vcpu / ram than its p95 ever needed. an lxc with no core limit is billed on its p95 already, so only its ram moves |
-| `zombie-host` | powered on, in the cluster, carrying no load |
+| `zombie-host` | powered on, in the cluster, carrying no load. not a proxmox node with ceph disks or replicas on it, and there it says to check for quorum, storage and backups first |
 | `powered-off-host` | still in the capex and still licensed, so still billed |
-| `unaccounted-storage` | datastore space no vm claims — isos, orphaned vmdks, dead folders |
+| `unaccounted-storage` | datastore space no vm claims — isos, orphaned vmdks, dead folders. on proxmox it names the volumes that are most likely a kubernetes cluster's and doesn't count them, says whose snapshots may be part of it, and leaves out a storage nobody answered for and every one a guest on a node that is down may have disks on |
+| `thin-overcommit` | a risk, not a saving: reports $0 and what the promises add up to. proxmox: the promises are every guest disk's size on the storage, or its used space plus each thin disk's unwritten part when that is more; ceph rbd says it is usable after its copies. two storage ids on one pool are judged once |
+| `old-vm-snapshot` | snapshots older than `onprem_snapshot_max_days` (3), priced on their deltas. names backup leftovers; fix is the snapshot manager, never the delta files. on a powered-off vm or a template it's $0, the disk line already holds those GiB. proxmox: says which snapshots kept the ram and prices only what the storage reports: the ram state's volume, the volumes an lvm volume chain keeps per snapshot, and a sparse zfs disk's snapshot space (that one only once every snapshot is old, newer ones share it); lvm-thin, rbd and qcow2 are named, not priced. those GiB are in no disk line, so they stay priced next to `stopped-vm` and come off `unaccounted-storage`. fix is the guest's snapshots tab |
+
+**vmware only**
+
+| finding | what it is |
+|---|---|
 | `unmounted-datastore` | an array no host in this vcenter mounts, likely unused. check no host outside it does first |
 | `orphan-vm` | vcenter lists it on no host, usually a failed migration |
-| `thin-overcommit` | a risk, not a saving: reports $0 and what the promises add up to. proxmox: the promises are every guest disk's size on the storage, or its used space plus each thin disk's unwritten part when that is more; ceph rbd says it is usable after its copies |
-| `subscription-mixed` | proxmox: nodes of one cluster on different subscription levels, or some on none. proxmox supports a cluster only on one level for every node; says what bringing the rest up costs a year at list. $0, a risk |
-| `subscription-lapsed` | proxmox: a node whose subscription is expired, invalid (pve's reason, e.g. a key for fewer sockets than the host has) or suspended: no enterprise updates, no support. $0 |
-| `subscription-renewal` | proxmox: an active subscription due within `subscription.renew_days` (30), with its list price, so the renewal is in the budget. $0 |
-| `old-vm-snapshot` | snapshots older than `onprem_snapshot_max_days` (3), priced on their deltas. names backup leftovers; fix is the snapshot manager, never the delta files. on a powered-off vm or a template it's $0, the disk line already holds those GiB. proxmox: says which snapshots kept the ram and prices only what the storage reports, the ram state's volume and a sparse zfs disk's snapshot space (the latter only once every snapshot is old, newer ones share it); lvm-thin, rbd and qcow2 are named, not priced. those GiB are in no disk line, so they stay priced next to `stopped-vm` and come off `unaccounted-storage`. fix is the guest's snapshots tab |
 | `consolidation-needed` | a risk, $0: a snapshot delete left deltas behind, they grow and slow writes |
 | `orphaned-vmdk` | a disk no vm clont can see lists in its layout or devices, older than `onprem_gc_min_age_days` (7), likely unused. descriptor and extents as one finding. small ones under the savings floor fold into one `small-orphans` row per datastore. needs `Datastore.Browse` |
 | `unregistered-vm` | a `.vmx` no vm clont can see points at, plus the disks next to it, likely an unregistered vm. lists the files it checked and never the folder: the browse sees only `.vmx` / `.vmdk`, so isos, logs and nvram there were not checked. re-register it if it's needed, or check it isn't another vcenter's. needs `Datastore.Browse` |
-| `unused-disk` | proxmox: a guest's `unusedN` — detached from it, kept by it, likely unused. priced at the pool's storage rate off what the volume holds; $0 on a stopped guest or template, whose disk line already holds it, and $0 on a storage a read-only token can't list (ceph rbd), and $0, "up to" its size, on a thin volume that isn't active (no fill level is printed for it). a snapshot that still names it is named: pve frees it only after that snapshot |
-| `orphan-volume` | proxmox: a guest volume named for a vmid no guest in the cluster (or a peer `onprem:` site on the same storage) has, older than `onprem_gc_min_age_days`. on shared storage it says another cluster may use it; `inventory.shared_storages` takes a storage out. lvm, lvm-thin and zfs only, read off the node report with PVEAuditor (see [setup-onprem.md](setup-onprem.md#proxmox-ve-instead-of-vcenter)); `VM.Audit` on `/vms` and on that vmid, so a hidden guest isn't read as a missing one. the report keeps no create time, so the age is how long the daemon has seen it unreferenced. comes off `unaccounted-storage`; small ones fold into one `small-leftovers` row per storage (a `stray-volume` keeps its own, it has a guest to go to); one that isn't active says "up to" its size and counts $0 |
-| `orphan-backup` | proxmox backup server: a backup group (`vm/150`, `ct/200`) no guest in the site or a peer `onprem:` site has, its newest snapshot older than `onprem_backup_orphan_days` (7), and only with `VM.Audit` on `/vms` and on its vmid, so a guest hidden from the token isn't read as gone. also a vmid pve handed to a new guest after the group's newest backup: the backup's notes name the old guest and the new one was made later. priced at its share of the backup server's card (`backup.rate_card`), its logical size over the store's, so approximate: pbs's gc frees only the chunks no other backup shares. protected snapshots are counted and named. fix is the datastore's content tab in pbs, then gc. read with a `DatastoreAudit` token, which can't remove anything |
-| `stray-volume` | proxmox: a volume named for a guest that exists, which none of its disks, `unusedN`, snapshots or pending changes points at — a failed move, a migration's copy on the old node, an import never attached. same list, same age gate, routed like its guest. a volume clont saw before its qemu guest was made (`meta: ctime`) says the vmid was likely reused |
-| `cns-leftover` | vcenter only: a vsphere csi volume (cns container volume, under `fcd/`) of a cluster id mapped in `inventory.cns_clusters`, whose cluster holds no pv for it any more, likely unused — the on-prem `eks-leftover`. names the volume id, name, datastore, cluster id and the pv / pvc cns still records. priced off its on-disk size, comes off `unaccounted-storage`. check no other cluster runs with the same csi cluster-id, then remove it through the cluster or vsphere client → cloud native storage → container volumes, never the vmdk. needs `Cns.Searchable` and `Datastore.Browse` (its age) |
+| `cns-leftover` | a vsphere csi volume (cns container volume, under `fcd/`) of a cluster id mapped in `inventory.cns_clusters`, whose cluster holds no pv for it any more, likely unused — the on-prem `eks-leftover`. names the volume id, name, datastore, cluster id and the pv / pvc cns still records. priced off its on-disk size, comes off `unaccounted-storage`. check no other cluster runs with the same csi cluster-id, then remove it through the cluster or vsphere client → cloud native storage → container volumes, never the vmdk. needs `Cns.Searchable` and `Datastore.Browse` (its age) |
 
-every gc / cns summary says the resource is likely unused, what was checked and
+**proxmox only**
+
+| finding | what it is |
+|---|---|
+| `unused-disk` | a guest's `unusedN` — detached from it, kept by it, likely unused. not one another guest or a cluster's pv uses, `qm disk rescan` adds those too. priced at the pool's storage rate off what the volume holds; $0 on a stopped guest or template, whose disk line already holds it, and $0 on a storage a read-only token can't list (ceph rbd), and $0, "up to" its size, on a thin volume that isn't active (no fill level is printed for it). a snapshot that still names it is named: pve frees it only after that snapshot |
+| `orphan-volume` | a guest volume named for a vmid no guest in the cluster (or a peer `onprem:` site on the same storage) has, older than `onprem_gc_min_age_days`. on shared storage it says another cluster may use it; `inventory.shared_storages` takes a storage out. only a name pve itself gives, so never a kubernetes driver's `vm-9999-pvc-…`. lvm, lvm-thin and zfs only, read off the node report with PVEAuditor ([why](setup-proxmox.md#leftover-volumes)); `VM.Audit` on `/vms` and on that vmid, so a hidden guest isn't read as a missing one. the report keeps no create time, so the age is how long the daemon has seen it unreferenced. comes off `unaccounted-storage`; small ones fold into one `small-leftovers` row per storage (a `stray-volume` keeps its own, it has a guest to go to); one that isn't active says "up to" its size and counts $0 |
+| `stray-volume` | a volume named for a guest that exists, which none of its disks, `unusedN`, snapshots or pending changes points at — a failed move, a migration's copy on the old node, an import never attached. same list, same age gate, routed like its guest. a volume clont saw before its qemu guest was made (`meta: ctime`) says the vmid was likely reused |
+| `orphan-backup` | a backup group on the proxmox backup server (`vm/150`, `ct/200`) no guest in the site or a peer `onprem:` site has, its newest snapshot older than `onprem_backup_orphan_days` (7), and only with `VM.Audit` on `/vms` and on its vmid, so a guest hidden from the token isn't read as gone. also a vmid pve handed to a new guest after the group's newest backup: the backup's notes name the old guest and the new one was made later. priced at its share of the backup server's card (`backup.rate_card`), its logical size over the store's, so approximate: pbs's gc frees only the chunks no other backup shares. protected snapshots are counted and named. fix is the datastore's content tab in pbs, then gc. read with a `DatastoreAudit` token, which can't remove anything |
+| `subscription-mixed` | nodes of one cluster on different subscription levels, or some on none. proxmox supports a cluster only on one level for every node; says what bringing the rest up costs a year at list. $0, a risk |
+| `subscription-lapsed` | a node whose subscription is expired, invalid (pve's reason, e.g. a key for fewer sockets than the host has) or suspended: no enterprise updates, no support. $0 |
+| `subscription-renewal` | an active subscription due within `subscription.renew_days` (30), with its list price, so the renewal is in the budget. $0 |
+
+every leftover's summary says the resource is likely unused, what was checked and
 what to verify before removing it. none of them ever says delete.
 
-gc stays conservative: a datastore mounted by a host outside the pass, one that
+gc on vmware stays conservative: a datastore mounted by a host outside the pass, one that
 names vms clont's login can't read (a folder outside the role), vsan / vvol,
 `.fcd` / `catalog` / `kubevols` (csi owns those), isos and `onprem_gc_keep`
 paths are all live. so is any file a vm's device backs onto (a mounted iso, a
