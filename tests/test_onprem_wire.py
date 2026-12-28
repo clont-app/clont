@@ -176,6 +176,8 @@ def _refused(reader, server, host="127.0.0.1", ca_bundle=None):
     ],
 )
 def test_a_refused_certificate_says_what_to_do(serve, old_pve, tmp_path, reader, kept):
+    if reader is VsphereInventory:
+        pytest.importorskip("pyVmomi")
     ours, other = old_pve
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(ours / "leaf.pem", ours / "leaf.key")
