@@ -162,8 +162,26 @@ def test_cli_prints_the_report_between_two_marks():
     assert "CLOUD WASTE REPORT" not in first + last
 
 
-def test_cli_without_moto_says_how_to_get_it(monkeypatch):
+def test_without_moto_the_demo_is_the_two_hypervisors(monkeypatch):
+    # the docker image, and a plain `pip install clont`
     monkeypatch.setitem(sys.modules, "moto", None)
     result = CliRunner().invoke(_app(), [])
-    assert result.exit_code == 1
-    assert "clont[demo]" in result.output
+    assert result.exit_code == 0, result.output
+    assert "clont[demo]" in result.stderr
+    out = result.stdout
+    assert "across 2 account(s): vsphere-demo, proxmox-demo" in out
+    assert "aws" not in out.lower()
+    # no cloud in it, so no cloud words around it
+    assert " WASTE REPORT" in out and "CLOUD" not in out
+    assert "on-demand" not in out and "us-east-1" not in out
+    assert "rate card" in out
+    # the only thing it couldn't do is aws
+    assert "collector(s) failed" not in out
+
+
+def test_every_guest_has_its_month_in_the_report(summary, pve):
+    text = render(summary, SummaryFormat.REPORT)
+    part = text.split("WHAT EACH VM AND CONTAINER COSTS A MONTH")[1].split("TOP SPEND")[0]
+    for vm in pve.inventory().vms():
+        assert vm.name in part
+    assert "free capacity" in part and "all together" in part

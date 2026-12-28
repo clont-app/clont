@@ -1,5 +1,5 @@
-"""one real scan cycle over fake data: a moto aws account, a made-up vcenter and a made-up
-proxmox cluster
+"""one real scan cycle over fake data: a made-up vcenter, a made-up proxmox cluster and,
+with moto there, an aws account
 
 everything the demo changes in the process is put back on the way out: the env (aws
 creds, CLONT_CONFIG), logging, the socket module and the on-prem provider class. the
@@ -15,7 +15,7 @@ import socket
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,11 +24,14 @@ from clont.demo import proxmox as fake_proxmox
 from clont.demo import vsphere as fake_vsphere
 from clont.reporting.summary import ScanSummary, summarize
 
-INSTALL_HINT = "clont demo needs moto: pip install 'clont[demo]'"
 
-
-class DemoUnavailable(RuntimeError):
-    """moto is missing, the demo has nothing to scan"""
+def has_aws() -> bool:
+    """moto fakes the aws account. the docker image and a plain install don't have it"""
+    try:
+        import moto  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _no_network(*args, **kwargs):
@@ -119,17 +122,13 @@ def _fake_onprem() -> Iterator[None]:
         bootstrap.OnPremProvider = saved  # type: ignore[misc]
 
 
-def _config():
+def _config(aws: bool):
     from clont.core.config import Config
 
+    account = {"role_arn": fake_aws.ROLE_ARN, "regions": list(fake_aws.REGIONS)}
     return Config(
         log_level="error",
-        aws={
-            fake_aws.ALIAS: {
-                "role_arn": fake_aws.ROLE_ARN,
-                "regions": list(fake_aws.REGIONS),
-            }
-        },
+        aws={fake_aws.ALIAS: account} if aws else {},
         onprem={
             fake_vsphere.ALIAS: fake_vsphere.config(),
             fake_proxmox.ALIAS: fake_proxmox.config(),
@@ -138,13 +137,14 @@ def _config():
 
 
 def scan(log_level: int = logging.ERROR) -> ScanSummary:
-    """seed, run one forced cycle, summarize it. raises DemoUnavailable without moto"""
-    try:
-        from moto import mock_aws
-    except ImportError as exc:
-        raise DemoUnavailable(INSTALL_HINT) from exc
+    """seed, run one forced cycle, summarize it"""
     from clont.agent.bootstrap import build_agent
 
+    aws = has_aws()
+    if aws:
+        from moto import mock_aws
+    else:
+        mock_aws = nullcontext
     started = time.monotonic()
     generated_at = datetime.now(UTC)
     with (
@@ -155,11 +155,13 @@ def scan(log_level: int = logging.ERROR) -> ScanSummary:
         _fake_onprem(),
         mock_aws(),  # last in, first out: moto is gone before the env comes back
     ):
-        fake_aws.seed()
-        batch, _ = build_agent(_config()).run_cycle(force=True)
+        if aws:
+            fake_aws.seed()
+        batch, _ = build_agent(_config(aws)).run_cycle(force=True)
     return summarize(
         batch,
-        accounts=[fake_aws.ALIAS, fake_vsphere.ALIAS, fake_proxmox.ALIAS],
+        accounts=[*([fake_aws.ALIAS] if aws else []), fake_vsphere.ALIAS, fake_proxmox.ALIAS],
+        clouds=["aws", "onprem"] if aws else ["onprem"],
         duration_seconds=time.monotonic() - started,
         generated_at=generated_at,
     )
