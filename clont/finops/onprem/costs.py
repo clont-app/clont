@@ -139,6 +139,7 @@ class OnPremCostCollector:
                     "backup_server": kept.endpoint,
                     "backup_store": store.name,
                     "backup_group": f"{group.kind}/{group.id}",
+                    "monthly": _num(share),
                 } | _backup_dimensions([group], until)
                 if group.ns:
                     dims["backup_ns"] = group.ns
@@ -311,6 +312,8 @@ class OnPremCostCollector:
                     "host": vm.host or "",
                     "state": _state(vm),
                     "moref": vm.uid,
+                    # the cost is a day of this in cents, a small guest's rounds to none
+                    "monthly": _num(result["vms"][vm.uid]["provisioned"]),
                     "vcpu": str(vm.vcpu),
                     "ram_gib": _num(vm.ram_gib),
                     # what it occupies is what it is billed for; the promise sits next to

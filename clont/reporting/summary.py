@@ -27,9 +27,13 @@ from clont.api.uplink import Batch
 from clont.events.models import EventSeverity
 from clont.finops.aws import pricing
 from clont.monitoring.models import HealthStatus
+from clont.reporting.guests import GuestCosts, GuestSpend, guest_costs
 
 TOP_SPEND_LIMIT = 5
 FINDING_EXAMPLE_LIMIT = 3
+# the report is read and forwarded, the text dump scrolls by. json has them all
+REPORT_GUEST_LIMIT = 50
+TEXT_GUEST_LIMIT = 20
 MONTHS_PER_YEAR = 12
 
 
@@ -96,6 +100,8 @@ class ScanSummary:
     estimated_savings: list[MoneyTotal] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     top_spend: list[ServiceSpend] = field(default_factory=list)
+    # what each vm and container on own iron costs a month
+    guest_costs: GuestCosts = field(default_factory=GuestCosts)
     errors: list[str] = field(default_factory=list)
     # at least one savings figure was priced outside its resource's region
     approximate_pricing: bool = False
@@ -187,6 +193,7 @@ def summarize(
         top_spend=[
             ServiceSpend(service=svc, currency=cur, amount=amt) for (svc, cur), amt in top
         ],
+        guest_costs=guest_costs(batch.costs),
         errors=list(batch.errors),
         default_card_sites=list(default_card_sites or []),
         permission_gaps={k: list(v) for k, v in (permission_gaps or {}).items() if v},
@@ -232,6 +239,10 @@ def render_text(summary: ScanSummary) -> str:
     lines += ["", "estimated monthly savings:"]
     lines += [f"  {t.amount} {t.currency}" for t in summary.estimated_savings] or ["  none"]
 
+    if summary.guest_costs.guests:
+        lines += ["", "each vm and container, a month:"]
+        lines += _guest_lines(summary.guest_costs, TEXT_GUEST_LIMIT)
+
     lines += ["", f"top spend (up to {TOP_SPEND_LIMIT} services):"]
     lines += [f"  {s.service}: {s.amount} {s.currency}" for s in summary.top_spend] or ["  none"]
 
@@ -265,6 +276,51 @@ def _money(amount: Decimal, currency: str) -> str:
     rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     symbol = _CURRENCY_SYMBOLS.get(currency.upper())
     return f"{symbol}{rounded:,.2f}" if symbol else f"{rounded:,.2f} {currency}"
+
+
+def _size(guest: GuestSpend) -> str:
+    parts = [
+        f"{amount.normalize():,f} {unit}"
+        for amount, unit in (
+            (guest.vcpu.quantize(Decimal("0.1")), "vcpu"),
+            (guest.ram_gib.quantize(Decimal("0.1")), "GiB ram"),
+            (guest.disk_gib.quantize(Decimal(1)), "GiB disk"),
+        )
+        if amount
+    ]
+    if guest.state != "running":
+        parts.append(guest.state)
+    return ", ".join(parts)
+
+
+def _guest_lines(costs: GuestCosts, limit: int) -> list[str]:
+    """one line a guest, then what the same bill pays for beside them"""
+    shown = costs.guests[:limit]
+    beside = [
+        (costs.other_backups, "backups of hosts and of guests that are gone"),
+        (costs.free, "free capacity, paid for all the same"),
+    ]
+    pad = max(len(_money(a, costs.currency)) for a in (costs.total, costs.free))
+    wide = max(len(g.name) for g in shown)
+    ids = max(len(g.number or "") for g in shown)
+    # a name is enough while there is one cluster
+    several = len({(g.account, g.cluster) for g in costs.guests}) > 1
+    lines = []
+    for guest in shown:
+        number = f"{guest.number or '':<{ids}}  " if ids else ""
+        where = f"[{guest.cluster}]  " if several else ""
+        lines.append(
+            f"  {_money(guest.amount, guest.currency).rjust(pad)}   "
+            f"{number}{guest.name:<{wide}}  {where}{_size(guest)}"
+        )
+    if hidden := costs.guests[limit:]:
+        rest = _money(sum((g.amount for g in hidden), Decimal(0)), costs.currency)
+        lines.append(f"  {rest.rjust(pad)}   {len(hidden)} more, all of them in --summary x.json")
+    lines += [
+        f"  {_money(amount, costs.currency).rjust(pad)}   {what}" for amount, what in beside if amount
+    ]
+    lines.append(f"  {_money(costs.total, costs.currency).rjust(pad)}   all together")
+    return lines
 
 
 def _heading(title: str) -> list[str]:
@@ -331,6 +387,10 @@ def render_report(summary: ScanSummary) -> str:
                 lines.append(f"  {' ' * pad}        ... and {hidden} more")
             lines.append("")
         lines.pop()
+
+    if summary.guest_costs.guests:
+        lines += _heading("what each vm and container costs a month")
+        lines += _guest_lines(summary.guest_costs, REPORT_GUEST_LIMIT)
 
     if summary.top_spend:
         lines += _heading("top spend this window")
