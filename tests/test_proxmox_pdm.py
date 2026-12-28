@@ -42,6 +42,7 @@ from clont.providers.onprem.pdm import (
     pve_rows,
 )
 from clont.providers.onprem.provider import OnPremProvider, pdm_remotes
+from clont.providers.onprem.proxmox import NoPermission
 
 REMOTE = "lab"
 TOKEN = "clont@pdm!ro"
@@ -292,6 +293,25 @@ def test_every_call_is_a_get_under_the_remote_and_none_is_refused(data):
     # what pdm has no path for never goes over the wire
     assert not [p for _, p in via.calls if re.search(r"/content$|/report$|/permissions|/ceph/", p)]
     assert set(via.auth) == {f"PDMAPIToken={TOKEN}:secret"}
+
+
+def test_a_login_with_no_role_is_told_pdms_own(data, monkeypatch):
+    via = _via(data)
+
+    def refuse(request):
+        raise urllib.error.HTTPError(request.full_url, 403, "permission check failed", {}, None)
+
+    monkeypatch.setattr(via, "_fetch", refuse)
+    with pytest.raises(NoPermission, match="ResourceAuditor role on /resource"):
+        via.connect()
+
+
+def test_what_the_login_may_do_isnt_asked_through_pdm(data):
+    via = _via(data)
+    via.site()
+    before = list(via.calls)
+    assert via.write_grants() is None
+    assert via.calls == before
 
 
 def test_no_leftover_is_judged_through_pdm_but_an_unused_disk_still_is(data):

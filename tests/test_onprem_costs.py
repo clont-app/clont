@@ -8,6 +8,7 @@ what happens to a pool that cannot be priced.
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 from decimal import Decimal
 
@@ -364,6 +365,10 @@ class FakeSession:
         self.clones_asked: bool | None = None
         self.cns_failed = False
         self.cns_asked: bool | None = None
+        self.held: list[str] | None = None
+
+    def write_grants(self):
+        return self.held
 
     def browse_grants(self):
         self.grant_checks += 1
@@ -448,6 +453,27 @@ def test_authenticate_records_the_vcenter_id():
     provider, _, _ = provider_with(site_inventory())
     provider.authenticate()
     assert provider.account_id == "uuid-1"
+
+
+def test_a_login_that_could_write_is_named_once(caplog):
+    provider, _, _ = provider_with(site_inventory())
+    with caplog.at_level(logging.WARNING):
+        provider.authenticate()
+        assert caplog.messages == []
+        real = provider._session
+
+        def strong():
+            session = real()
+            session.held = ["Datastore.FileManagement", "Host.Config.Maintenance", "c", "d"]
+            return session
+
+        provider._session = strong
+        provider.authenticate()
+        provider.inventory()
+    assert caplog.messages == [
+        "dc1: clont-ro holds more than clont needs: Datastore.FileManagement, "
+        "Host.Config.Maintenance, c and 1 more. clont only reads, the Read-Only role is enough"
+    ]
 
 
 def test_preflight_names_a_login_that_sees_nothing():

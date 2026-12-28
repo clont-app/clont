@@ -12,6 +12,7 @@ import subprocess
 import threading
 import urllib.error
 import urllib.request
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -19,11 +20,15 @@ import pytest
 from clont.core.errors import ConfigError
 from clont.finops.onprem.config import BackupConfig, InventoryConfig
 from clont.providers.onprem.pbs import PbsError, PbsReader
-from clont.providers.onprem.wire import fetch_json
+from clont.providers.onprem.pdm import PdmRemote
+from clont.providers.onprem.proxmox import ProxmoxError
+from clont.providers.onprem.vsphere import VsphereInventory
+from clont.providers.onprem.wire import beyond_reading, fetch_json
 from tests.test_proxmox_backups import SECRET as PBS_SECRET
 from tests.test_proxmox_backups import FakePbs, pbs_api
 from tests.test_proxmox_inventory import FakeApi, ProxmoxInventory, read
 
+pdm = partial(PdmRemote, remote="lab-pve")
 TOKEN = {"Authorization": "PVEAPIToken=clont@pve!ro=not-a-real-one"}
 
 
@@ -151,9 +156,94 @@ def test_an_old_pve_ca_is_trusted_once_named(serve, old_pve):
             fetch_json(request, timeout=5, context=context)
 
 
+def _refused(reader, server, host="127.0.0.1", ca_bundle=None):
+    port = server.server_address[1]
+    with pytest.raises(ConfigError) as caught, reader(
+        host, "clont@pve!ro", "s3cr3t", port=port, ca_bundle=ca_bundle
+    ) as session:
+        session._call("GET", "/version")
+    assert "s3cr3t" not in str(caught.value)
+    return str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("reader", "kept"),
+    [
+        (ProxmoxInventory, "/etc/pve/pve-root-ca.pem"),
+        (PbsReader, "/etc/proxmox-backup/proxy.pem"),
+        (pdm, "/etc/proxmox-datacenter-manager/auth/api.pem"),
+        (VsphereInventory, "root ca certificates"),
+    ],
+)
+def test_a_refused_certificate_says_what_to_do(serve, old_pve, tmp_path, reader, kept):
+    ours, other = old_pve
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(ours / "leaf.pem", ours / "leaf.key")
+    server = serve(body=b"{}", tls=tls)
+
+    said = _refused(reader, server)
+    assert "certificate verify failed: unable to get local issuer certificate" in said
+    assert kept in said and "ca_bundle" in said
+
+    said = _refused(reader, server, ca_bundle=str(other / "ca.pem"))
+    assert f"{other / 'ca.pem'} didn't sign it" in said and kept in said
+
+    # the ca is right here, a copy of it won't help
+    said = _refused(reader, server, host="localhost", ca_bundle=str(ours / "ca.pem"))
+    assert "Hostname mismatch" in said and "use a name or an ip the certificate has" in said
+    assert kept not in said
+
+    missing = str(tmp_path / "gone.pem")
+    assert _refused(reader, server, ca_bundle=missing) == f"ca_bundle {missing}: no such file"
+    assert "is not a pem certificate" in _refused(reader, server, ca_bundle=str(ours / "leaf.cnf"))
+    # none of them got as far as sending the token
+    assert server.seen == []
+
+
 def test_with_no_ca_named_the_checks_are_pythons_own():
     for context in _contexts():
         assert context.verify_flags == ssl.create_default_context().verify_flags
+
+
+# --- only reads ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reader", [ProxmoxInventory, PbsReader, pdm])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("DELETE", "/nodes/pve-1/qemu/100"),
+        ("PUT", "/nodes/pve-1/qemu/100/config"),
+        ("POST", "/nodes/pve-1/qemu/100/status/stop"),
+        ("POST", "/access/ticket/"),
+        ("PUT", "/access/ticket"),
+        ("get", "/version"),
+    ],
+)
+def test_anything_but_a_read_never_leaves(monkeypatch, reader, method, path):
+    sent = []
+    session = reader("127.0.0.1", "clont@pve!ro", "x")
+    monkeypatch.setattr(session, "_fetch", sent.append)
+    with pytest.raises((ProxmoxError, PbsError), match="only reads"):
+        session._call(method, path)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "held"),
+    [
+        ({"/": {"VM.Audit": 1, "VM.GuestAgent.Audit": 1, "Sys.Audit": 0}}, []),
+        ({"/": {"VM.Audit": 1}, "/vms/100": {"VM.PowerMgmt": 1}}, ["VM.PowerMgmt"]),
+        # the value is whether it propagates, the key alone is the privilege
+        ({"/": {"VM.Allocate": 0, "Sys.Modify": 1}}, ["Sys.Modify", "VM.Allocate"]),
+        ({}, []),
+        ({"/": None}, []),
+        (None, None),
+        ([], None),
+    ],
+)
+def test_what_a_login_holds_beyond_reading(answer, held):
+    assert beyond_reading(answer) == held
 
 
 # --- in the readers --------------------------------------------------------------------

@@ -154,6 +154,7 @@ class OnPremProvider:
         self._browse_off = False
         # the pbs read and when, shared by both passes
         self._backups: tuple[float, BackupSite] | None = None
+        self._pbs_checked = False
         # the clone events failed once, warned, not asked again this run
         self._clones_off = False
         # same for cns
@@ -172,7 +173,18 @@ class OnPremProvider:
         """Log in once and out again, to fail at startup rather than at the first pass."""
         with self._session() as session:
             self.account_id = session.instance_uuid
+            held = session.write_grants()
+        if held:
+            role = "PVEAuditor" if self._config.kind == "proxmox" else "Read-Only"
+            self._warn_grants(self._config.username, held, role)
         log.info("authenticated %s at %s (%s)", self.alias, self._config.endpoint, self.account_id)
+
+    def _warn_grants(self, user: str, held: list[str], role: str) -> None:
+        more = f" and {len(held) - 3} more" if len(held) > 3 else ""
+        log.warning(
+            "%s: %s holds more than clont needs: %s%s. clont only reads, the %s role is enough",
+            self.alias, user, ", ".join(held[:3]), more, role,
+        )
 
     def inventory(self, *, refresh: bool = False) -> SiteInventory:
         """One pass over the site, measured usage included, reused within the ttl.
@@ -236,9 +248,13 @@ class OnPremProvider:
         try:
             with self._pbs_reader(config) as reader:
                 found = reader.read()
+                held = None if self._pbs_checked else reader.write_grants()
         except Exception as exc:  # noqa: BLE001 - a backup server down is not the site down
             log.warning("%s: backup server %s not read: %s", self.alias, config.endpoint, exc)
             return self._backups[1] if self._backups is not None else None
+        self._pbs_checked = True
+        if held:
+            self._warn_grants(config.username, held, "DatastoreAudit")
         stores = {store.name: store for store in found.stores}
         if self._backups is not None:
             # one it couldn't list, as it was when it could: the others don't pay its share

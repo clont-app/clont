@@ -19,7 +19,12 @@ from clont.finops.onprem.costs import OnPremCostCollector
 from clont.finops.onprem.waste import OnPremWasteCollector
 from clont.providers.onprem.metrics import CPU_PCT
 from clont.providers.onprem.provider import OnPremProvider
-from clont.providers.onprem.proxmox import ProxmoxInventory, _bytes, _disks
+from clont.providers.onprem.proxmox import (
+    NoPermission,
+    ProxmoxInventory,
+    _bytes,
+    _disks,
+)
 
 GIB = 1024**3
 NOW = time.time()
@@ -557,3 +562,52 @@ def test_preflight_names_a_login_that_sees_no_node(fake, monkeypatch):
 
 def test_preflight_is_quiet_with_the_role(provider):
     assert provider.preflight() == []
+
+
+# --- a login with too little, and one with too much ------------------------------------
+
+
+@pytest.mark.parametrize("user", [TOKEN_USER, "clont@pve"])
+def test_a_login_with_no_role_is_told_the_command_that_gives_it(fake, user):
+    fake.deny = {"/cluster/status"}
+    with pytest.raises(NoPermission) as caught:
+        session(user).connect()
+    said = str(caught.value)
+    assert "pveum acl modify / -user clont@pve -role PVEAuditor" in said
+    # only a token has rights of its own to forget
+    assert ("-token 'clont@pve!" in said) is ("!" in user)
+    assert SECRET not in said
+
+
+def test_the_auditor_role_logs_in_without_a_warning(provider, fake, caplog):
+    fake.data["/access/permissions"] = {
+        "/": {"VM.Audit": 1, "VM.GuestAgent.Audit": 1, "Sys.Audit": 1, "Datastore.Audit": 1,
+              "Pool.Audit": 1, "SDN.Audit": 1, "Mapping.Audit": 1},
+    }
+    with caplog.at_level("WARNING"):
+        provider.authenticate()
+    assert caplog.messages == []
+    assert {r["method"] for r in fake.requests} == {"GET"}
+
+
+def test_a_token_that_could_change_the_cluster_is_named(provider, fake, caplog):
+    fake.data["/access/permissions"] = {
+        "/": {"VM.Audit": 1}, "/vms": {"VM.PowerMgmt": 1, "VM.Allocate": 0},
+    }
+    with caplog.at_level("WARNING"):
+        provider.authenticate()
+    assert caplog.messages == [
+        f"lab: {TOKEN_USER} holds more than clont needs: VM.Allocate, VM.PowerMgmt. "
+        "clont only reads, the PVEAuditor role is enough"
+    ]
+
+
+@pytest.mark.parametrize("how", ["denied", "missing"])
+def test_permissions_that_cant_be_read_stop_nobody(provider, fake, caplog, how):
+    if how == "denied":
+        fake.deny = {"/access/permissions"}
+    else:
+        fake.data.pop("/access/permissions", None)
+    with caplog.at_level("WARNING"):
+        provider.authenticate()
+    assert provider.account_id and caplog.messages == []

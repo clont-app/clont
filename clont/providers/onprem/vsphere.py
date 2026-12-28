@@ -57,6 +57,7 @@ from clont.providers.onprem.inventory import (
     datastore_files,
 )
 from clont.providers.onprem.metrics import COUNTERS, Samples, usage_rows
+from clont.providers.onprem.wire import tls_context, untrusted
 
 log = get_logger("clont.providers.onprem.vsphere")
 
@@ -136,6 +137,19 @@ BROWSE_TIMEOUT_SECONDS = 300
 BROWSE_POLL_SECONDS = 2
 # the one privilege the browse needs beyond Read-Only
 BROWSE_GRANT = "Datastore.Browse"
+OWN_CA = (
+    "vcenter signs its own: its start page links the root ca certificates, name the .pem in "
+    "ca_bundle, or in CLONT_VSPHERE_CA_BUNDLE without a yaml"
+)
+# asked about at login, one from each way a login could change a site
+WRITE_PROBES = (
+    "Authorization.ModifyPermissions",
+    "Datastore.FileManagement",
+    "Host.Config.Maintenance",
+    "VirtualMachine.Interact.PowerOff",
+    "VirtualMachine.Inventory.Delete",
+    "VirtualMachine.State.CreateSnapshot",
+)
 
 # 2-hour rollups, because vcenter keeps those 30 days by default and the 5-minute series
 # only an hour — a 14-day lookback has nothing to read in the fine one
@@ -215,13 +229,16 @@ class VsphereInventory:
         connect, self._vim = _import_pyvmomi()
         # kept, the cns stub is a second connection to the same server
         self._ssl = self._ssl_context()
-        self._si = connect.SmartConnect(
-            host=self.endpoint,
-            port=self.port,
-            user=self._user,
-            pwd=self._password,
-            sslContext=self._ssl,
-        )
+        try:
+            self._si = connect.SmartConnect(
+                host=self.endpoint,
+                port=self.port,
+                user=self._user,
+                pwd=self._password,
+                sslContext=self._ssl,
+            )
+        except ssl.SSLCertVerificationError as exc:
+            raise untrusted(exc, self.endpoint, self._ca_bundle, OWN_CA) from None
         # fetched once and kept: `si.content` is a *managed property*, so every access is
         # another round trip (one `Fetch` per property call, for a value that never changes)
         self._content = self._si.RetrieveContent()
@@ -379,6 +396,23 @@ class VsphereInventory:
                     if series.id.counterId in by_id
                 }
         return out
+
+    def write_grants(self) -> list[str] | None:
+        """Which of `WRITE_PROBES` this login holds at the root, none when it can't say."""
+        vim = self._require_vim()
+        content = self._content
+        try:
+            found = content.authorizationManager.HasPrivilegeOnEntities(
+                entity=vim.ManagedEntity.Array([content.rootFolder]),
+                sessionId=content.sessionManager.currentSession.key,
+                privId=list(WRITE_PROBES),
+            )
+        except Exception as exc:  # noqa: BLE001 - a check is not worth failing a login over
+            log.debug("%s: privileges not read: %s", self.endpoint, exc)
+            return None
+        return sorted(
+            p.privId for row in found or [] for p in (row.privAvailability or []) if p.isGranted
+        )
 
     def browse_grants(self) -> dict[str, bool] | None:
         """Datastore name -> whether this login holds `Datastore.Browse` on it.
@@ -711,7 +745,7 @@ class VsphereInventory:
             # operator's call and it is never the default
             log.warning("vsphere tls verification is off for %s", self.endpoint)
             return ssl._create_unverified_context()  # noqa: S323
-        return ssl.create_default_context(cafile=self._ca_bundle)
+        return tls_context(verify=True, ca_bundle=self._ca_bundle)
 
 
 def _import_pyvmomi() -> tuple[Any, Any]:

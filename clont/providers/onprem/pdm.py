@@ -137,6 +137,11 @@ def pve_rows(rows: object, names: dict[str, str], now: float) -> list[dict]:
 class PdmRemote(ProxmoxInventory):
     """one pve remote of a proxmox datacenter manager, read the way a cluster is"""
 
+    own_ca = (
+        "pdm signs its own: copy /etc/proxmox-datacenter-manager/auth/api.pem off it and name "
+        "the copy in ca_bundle"
+    )
+
     def __init__(
         self,
         endpoint: str,
@@ -151,6 +156,9 @@ class PdmRemote(ProxmoxInventory):
         super().__init__(endpoint, user, password, port=port, **kwargs)
         self.remote = remote
         self._clock = clock
+
+    def _role_hint(self) -> str:
+        return f"it needs the read-only {ROLE} role on /resource, the user and the token both"
 
     def _login(self) -> dict[str, str]:
         # pdm hands a password login its ticket in an http-only cookie, a token is simpler

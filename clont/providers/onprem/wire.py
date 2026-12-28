@@ -1,4 +1,4 @@
-"""one https request of the proxmox and pbs readers, json back, and who it trusts"""
+"""one https request of the proxmox and pbs readers, json back, and who the readers trust"""
 
 from __future__ import annotations
 
@@ -24,12 +24,51 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def tls_context(*, verify: bool, ca_bundle: str | None) -> ssl.SSLContext:
     if not verify:
         return ssl._create_unverified_context()  # noqa: S323
-    context = ssl.create_default_context(cafile=ca_bundle)
+    try:
+        context = ssl.create_default_context(cafile=ca_bundle)
+    except FileNotFoundError:
+        # ssl's own error doesn't say which file
+        raise ConfigError(f"ca_bundle {ca_bundle}: no such file") from None
+    except ssl.SSLError as exc:
+        raise ConfigError(f"ca_bundle {ca_bundle} is not a pem certificate: {exc}") from None
     if ca_bundle:
         # pve's own ca had no key usage before pve-cluster 9.1.2, python 3.13 and up refuse
         # one like that even when it is named. the chain and the name are still checked
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     return context
+
+
+# openssl's codes for a chain that ends in a ca nobody named
+_UNKNOWN_CA = frozenset({18, 19, 20, 21})
+_WRONG_NAME = frozenset({62, 64})
+
+
+def untrusted(
+    exc: BaseException, endpoint: str, ca_bundle: str | None, own_ca: str
+) -> ConfigError | None:
+    """a refused certificate with the way out of it, none when it was something else.
+    `own_ca` says where this server keeps the certificate it signs with"""
+    # urllib wraps it. an ssl error has a `reason` of its own, a string
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if not isinstance(reason, ssl.SSLCertVerificationError):
+        return None
+    said = f"{endpoint}: certificate verify failed: {reason.verify_message}"
+    if reason.verify_code in _WRONG_NAME:
+        return ConfigError(f"{said} use a name or an ip the certificate has")
+    if reason.verify_code not in _UNKNOWN_CA:
+        return ConfigError(said)
+    if ca_bundle:
+        return ConfigError(f"{said}. {ca_bundle} didn't sign it, {own_ca}")
+    return ConfigError(f"{said}. {own_ca}")
+
+
+def beyond_reading(permissions: object) -> list[str] | None:
+    """what an `/access/permissions` answer holds that isn't an audit privilege, none when
+    it isn't one"""
+    if not isinstance(permissions, dict):
+        return None
+    held = {p for privs in permissions.values() if isinstance(privs, dict) for p in privs}
+    return sorted(p for p in held if not str(p).endswith(".Audit"))
 
 
 def _sendable(value: str) -> bool:

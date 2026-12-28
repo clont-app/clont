@@ -32,6 +32,7 @@ from clont.finops.onprem.waste import (
     orphan_backup_finding,
 )
 from clont.providers.onprem.inventory import Vm
+from clont.providers.onprem.provider import OnPremProvider
 from clont.providers.onprem.pbs import (
     BackupGroup,
     BackupSite,
@@ -156,6 +157,32 @@ def test_a_token_sends_its_header_and_only_ever_reads():
     # pbs joins the token id and secret with a colon
     auth = {h.get("Authorization") for _, _, h in fake.requests}
     assert auth == {f"PBSAPIToken=clont@pbs!ro:{SECRET}"}
+
+
+def test_a_backup_login_that_could_delete_is_named_once(caplog):
+    data = pbs_api()
+    data["/access/permissions"] = {"/datastore/main": {"Datastore.Audit": True}}
+    pbs, _ = reader(data)
+    with pbs:
+        assert pbs.write_grants() == []
+    del data["/access/permissions"]
+    pbs, _ = reader(data)
+    with pbs:
+        assert pbs.write_grants() is None
+
+    data["/access/permissions"] = {"/datastore": {"Datastore.Audit": True, "Datastore.Prune": True}}
+    config = demo.config()
+    provider = OnPremProvider("lab", config)
+    provider._pbs_reader = lambda _config: reader(data)[0]
+    with caplog.at_level("WARNING"):
+        assert provider.backups() is not None
+        provider._backups = None
+        provider.backups()
+    said = [m for m in caplog.messages if "holds more" in m]
+    assert said == [
+        f"lab: {config.backup.username} holds more than clont needs: Datastore.Prune. "
+        "clont only reads, the DatastoreAudit role is enough"
+    ]
 
 
 def test_a_user_logs_in_once_and_then_reads():

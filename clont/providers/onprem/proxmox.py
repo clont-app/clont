@@ -51,7 +51,7 @@ from clont.providers.onprem.inventory import (
 )
 from clont.providers.onprem.history import Rebuilt, Slots, rebuild
 from clont.providers.onprem.metrics import CPU_PCT, RAM_PCT, Samples, usage_rows
-from clont.providers.onprem.wire import fetch_json, tls_context
+from clont.providers.onprem.wire import beyond_reading, fetch_json, tls_context, untrusted
 
 log = get_logger("clont.providers.onprem.proxmox")
 
@@ -59,6 +59,8 @@ DEFAULT_PORT = 8006
 TIMEOUT_SECONDS = 30
 # the built-in read-only role, what preflight asks for
 ROLE = "PVEAuditor"
+# the one request that isn't a read: a password login's ticket
+LOGIN = ("POST", "/access/ticket")
 # a storage that can't hold a guest volume (iso, backup only) is not vm capacity. pve 9.2
 # can narrow `images` and `rootdir` down to the other three
 GUEST_CONTENT = frozenset({"images", "rootdir", "vm-vol", "vm-state", "ct-vol"})
@@ -111,6 +113,11 @@ class NoAnswer(ProxmoxError):
 
 class ProxmoxInventory:
     """a read-only inventory session against one proxmox ve cluster or node"""
+
+    own_ca = (
+        "pve signs its own: copy /etc/pve/pve-root-ca.pem off a node and name the copy in "
+        "ca_bundle, or in CLONT_PVE_CA_BUNDLE without a yaml"
+    )
 
     def __init__(
         self,
@@ -185,16 +192,32 @@ class ProxmoxInventory:
         self._ssl = self._ssl_context()
         self._headers = self._login()
         self._connected = True
-        self._status = _rows(self.get("/cluster/status"))
+        try:
+            self._status = _rows(self.get("/cluster/status"))
+        except NoPermission as exc:
+            raise NoPermission(f"{exc}. {self._role_hint()}") from None
         self.instance_uuid = _cluster_id(self._status)
         log.debug("connected to %s (%s)", self.endpoint, self.instance_uuid)
+
+    def _role_hint(self) -> str:
+        user = self._user.partition("!")[0]
+        hint = f"it needs the read-only role: pveum acl modify / -user {user} -role {ROLE}"
+        if self.token:
+            hint += f". a token made with --privsep 1 needs it too: -token '{self._user}'"
+        return hint
+
+    def write_grants(self) -> list[str] | None:
+        """what this login may do that clont has no use for, none when pve doesn't say"""
+        try:
+            return beyond_reading(self.get("/access/permissions"))
+        except (NoPermission, ProxmoxError, OSError) as exc:
+            log.debug("%s: permissions not read: %s", self.endpoint, exc)
+            return None
 
     def _login(self) -> dict[str, str]:
         if self.token:
             return {"Authorization": f"PVEAPIToken={self._user}={self._password}"}
-        found = self._call(
-            "POST", "/access/ticket", form={"username": self._user, "password": self._password}
-        )
+        found = self._call(*LOGIN, form={"username": self._user, "password": self._password})
         ticket = _text(found.get("ticket")) if isinstance(found, dict) else ""
         if not ticket:
             raise ConfigError(f"{self.endpoint}: login as {self._user} returned no ticket")
@@ -1293,6 +1316,8 @@ class ProxmoxInventory:
         params: dict[str, object] | None = None,
         form: dict[str, str] | None = None,
     ) -> Any:
+        if method != "GET" and (method, path) != LOGIN:
+            raise ProxmoxError(f"{method} {path}: clont only reads, not sent")
         url = f"https://{self.endpoint}:{self.port}/api2/json{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -1314,6 +1339,11 @@ class ProxmoxInventory:
                 raise NoPermission(f"{method} {path}: {exc.reason}") from None
             kind = NoAnswer if exc.code in _NO_ANSWER else ProxmoxError
             raise kind(f"{method} {path}: http {exc.code} {exc.reason}") from None
+        except urllib.error.URLError as exc:
+            refused = untrusted(exc, self.endpoint, self._ca_bundle, self.own_ca)
+            if refused is None:
+                raise
+            raise refused from None
         except (ValueError, http.client.HTTPException) as exc:
             # a proxy's html page, or a body cut short. its repr may quote all of it
             raise ProxmoxError(f"{method} {path}: no json came back, {exc}") from None

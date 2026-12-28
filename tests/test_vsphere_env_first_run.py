@@ -94,6 +94,9 @@ class FakeSession:
     def __exit__(self, *_exc):
         return None
 
+    def write_grants(self):
+        return []
+
     def browse_grants(self):
         return {}
 

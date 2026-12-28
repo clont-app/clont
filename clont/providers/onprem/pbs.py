@@ -28,13 +28,18 @@ from typing import Any, Self
 from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
 from clont.providers.onprem.inventory import BYTES_PER_GIB
-from clont.providers.onprem.wire import fetch_json, tls_context
+from clont.providers.onprem.wire import beyond_reading, fetch_json, tls_context, untrusted
 
 log = get_logger("clont.providers.onprem.pbs")
 
 DEFAULT_PORT = 8007
 TIMEOUT_SECONDS = 30
 ROLE = "DatastoreAudit"
+# the one request that isn't a read: a password login's ticket
+LOGIN = ("POST", "/access/ticket")
+OWN_CA = (
+    "pbs signs its own: copy /etc/proxmox-backup/proxy.pem off it and name the copy in ca_bundle"
+)
 # what a group's backup type is in the guest's own uid
 GUEST_KINDS = {"vm": "qemu", "ct": "lxc"}
 
@@ -165,9 +170,7 @@ class PbsReader:
             # pbs joins the token id and its secret with a colon, pve with `=`
             self._headers = {"Authorization": f"PBSAPIToken={self._user}:{self._password}"}
             return
-        found = self._call(
-            "POST", "/access/ticket", form={"username": self._user, "password": self._password}
-        )
+        found = self._call(*LOGIN, form={"username": self._user, "password": self._password})
         ticket = str(found.get("ticket") or "") if isinstance(found, dict) else ""
         if not ticket:
             raise ConfigError(f"{self.endpoint}: login as {self._user} returned no ticket")
@@ -252,6 +255,10 @@ class PbsReader:
             for (ns, kind, gid), snaps in sorted(groups.items())
         )
 
+    def write_grants(self) -> list[str] | None:
+        """what this login may do that clont has no use for, none when pbs doesn't say"""
+        return beyond_reading(self._soft("/access/permissions"))
+
     def _get(self, path: str, /, **params: object) -> Any:
         return self._call("GET", path, params=params)
 
@@ -271,6 +278,8 @@ class PbsReader:
         params: dict[str, object] | None = None,
         form: dict[str, str] | None = None,
     ) -> Any:
+        if method != "GET" and (method, path) != LOGIN:
+            raise PbsError(f"{method} {path}: clont only reads, not sent")
         url = f"https://{self.endpoint}:{self.port}/api2/json{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -294,6 +303,9 @@ class PbsReader:
             # a proxy's html page, or a body cut short. its repr may quote all of it
             raise PbsSilent(f"{method} {path}: no json came back, {exc}") from None
         except OSError as exc:
+            refused = untrusted(exc, self.endpoint, self._ca_bundle, OWN_CA)
+            if refused is not None:
+                raise refused from None
             # a timeout, a reset, no route: one store with hung disks is not the server
             raise PbsSilent(f"{method} {path}: {exc}") from None
         return payload.get("data") if isinstance(payload, dict) else None

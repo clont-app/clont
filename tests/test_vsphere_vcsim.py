@@ -24,6 +24,7 @@ import pytest
 
 from clont.finops.base import FinOpsTuning
 from clont.finops.onprem import gc
+from clont.providers.onprem.vsphere import WRITE_PROBES
 
 IMAGE = os.environ.get("CLONT_VCSIM_IMAGE", "vmware/vcsim:latest")
 DS = "LocalDS_0"
@@ -310,6 +311,8 @@ def test_gc_finds_exactly_what_was_planted(session):
 
 def test_the_grant_check_answers(session):
     assert session.browse_grants() == {DS: True}
+    # and every write, vcsim knows no roles
+    assert session.write_grants() == sorted(WRITE_PROBES)
 
 
 def test_a_missing_grant_is_seen_before_the_browse(session):
@@ -319,6 +322,7 @@ def test_a_missing_grant_is_seen_before_the_browse(session):
 def test_a_full_pass_with_browse_stays_read_only(session):
     with _soap_spy(session) as called:
         session.browse_grants()
+        session.write_grants()
         session.site(usage_window_days=1, browse=True, clones=True, cns=True)
     seen = set(called)
     assert seen, "the spy recorded nothing, it is not wrapping the stub any more"
