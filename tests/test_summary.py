@@ -321,3 +321,49 @@ def test_a_scan_that_broke_off_with_a_finding_worth_nothing_says_both():
     text = render(summarize(Batch(recommendations=[rec], errors=["cost: x"])), SummaryFormat.REPORT)
     assert "no recoverable waste found - this scan did not complete" in text
     assert "nothing to report" not in text
+
+
+def test_markdown_report_has_tables_and_footer() -> None:
+    out = render(summarize(_batch(), accounts=["prod"]), SummaryFormat.MARKDOWN)
+    assert out.startswith("# Cloud waste report")
+    assert "**$0.30 / month**" in out
+    assert "| Monthly | Count | Finding | Service |" in out
+    assert "## Top spend this window" in out
+    assert "Reproduce: `clont run --summary report.md`" in out
+    assert "Made with [clont](https://github.com/clont-app/clont)" in out
+
+
+def test_markdown_escapes_pipes_and_newlines_from_the_account() -> None:
+    out = render(
+        summarize(Batch(errors=["<urlopen error timed out> | ![x](y) `code`\nnext"])),
+        SummaryFormat.MARKDOWN,
+    )
+    assert "did not complete" in out
+    assert "\\<urlopen error timed out> \\| \\!\\[x](y) \\`code\\` next" in out
+
+
+def test_markdown_finding_examples_follow_the_table() -> None:
+    batch = Batch(recommendations=[
+        _rec("idle_nat", "nat-1", "97.20"),
+        _rec("waste", "eip-1", "3.60"),
+    ])
+    lines = render(summarize(batch), SummaryFormat.MARKDOWN).splitlines()
+    header = lines.index("| Monthly | Count | Finding | Service |")
+    assert lines[header + 2].startswith("| $97.20 | 1 | idle_nat |")
+    assert lines[header + 3].startswith("| $3.60 | 1 | waste |")
+    assert lines.index("Examples:") > header + 3
+    assert any(line.startswith("- idle_nat: `nat-1`") for line in lines)
+    assert any(line.startswith("- waste: `eip-1`") for line in lines)
+
+
+def test_markdown_no_accounts_is_not_a_clean_bill() -> None:
+    out = render(summarize(Batch()), SummaryFormat.MARKDOWN)
+    assert "No accounts configured" in out
+
+
+def test_md_suffix_and_explicit_format_resolve_to_markdown() -> None:
+    from clont.cli.run import _resolve_format
+
+    assert _resolve_format(None, "out.md") is SummaryFormat.MARKDOWN
+    assert _resolve_format(None, "out.markdown") is SummaryFormat.MARKDOWN
+    assert _resolve_format("markdown", "-") is SummaryFormat.MARKDOWN

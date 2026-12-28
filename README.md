@@ -299,6 +299,7 @@ fastest way to see what clont found is a single cycle with a summary:
 ```
 clont run --summary -                  # one cycle, print it, exit
 clont run --summary scan.txt           # a report you can send someone
+clont run --once --summary report.md   # same report as markdown, for a pr comment
 clont run --summary scan.json          # for scripts
 clont run --summary out --format json  # extension picks the format; this wins
 ```
@@ -307,6 +308,7 @@ clont run --summary out --format json  # extension picks the format; this wins
 |---|---|---|
 | `text` | `-`, any other extension | you, right after the run — counts, and what each vm costs |
 | `report` | `.txt` | the person you're sending it to |
+| `markdown` | `.md`, `.markdown` | a pr comment or wiki page |
 | `json` | `.json` | scripts, dashboards |
 
 the summary lists accounts scanned, how much was collected, events by severity
