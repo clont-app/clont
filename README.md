@@ -10,8 +10,8 @@
 find idle and wasted vmware, proxmox, aws and kubernetes resources. open source,
 **read-only**, runs on your own box.
 
-point clont at vcenter or a proxmox ve cluster and it lists what you pay for and don't
-use: hosts powered on with no vms, hosts switched off but still in the cluster, idle and
+point clont at vcenter or a proxmox ve cluster and it lists what each vm and container
+costs a month, and what you pay for and don't use: hosts powered on with no vms, hosts switched off but still in the cluster, idle and
 oversized vms, powered-off vms still holding disk, disks nobody points at and old
 snapshots — each with a monthly dollar figure from your own rate card. the zombie disk
 hunt you do in rvtools or a shell today, every day, with a ping on slack / discord /
@@ -21,11 +21,14 @@ aws and kubernetes get the same treatment: unattached volumes, idle nat gateways
 and load balancers, forgotten snapshots. every call clont makes is a `describe` /
 `get` / `list` — it never changes anything.
 
-try it with no vcenter, no proxmox and no cloud:
+try it with no vcenter, no proxmox and no cloud, python 3.12+:
 
 ```sh
+python3 -m venv ~/clont-venv && . ~/clont-venv/bin/activate
 pip install 'clont[demo]' && clont demo
 ```
+
+or `docker run --rm ghcr.io/clont-app/clont demo`, the same without the aws account.
 
 one scan of a sample vcenter, proxmox cluster and aws account (`clont demo`, the top of the
 report, shortened):
@@ -51,7 +54,11 @@ report, shortened):
     $172.90/mo   x2    orphaned-vmdk (waste)
                    - [san-01] old-app-03/old-app-03.vmdk [prod]  no vm lists it, ~400 GiB, last written 140 days ago
 
-  ... 15 more kinds, aws ones included, then top spend and health
+  ... 15 more kinds, aws ones included, then every vm and container with its month:
+
+    $843.97   vm 110   db-01           [pve-demo]  16 vcpu, 128 GiB ram, 900 GiB disk
+    $803.54            reporting-01    [prod]  8 vcpu, 64 GiB ram, 250 GiB disk
+     $27.65   ct 200   ct-dns          [pve-demo]  1 vcpu, 1 GiB ram, 4 GiB disk
 ```
 
 the numbers are demo data, the format is the real one.
@@ -76,7 +83,15 @@ custodian can fix things — clont only tells you.
 
 ## try it
 
-no cloud, no vcenter — a full report on fake aws, vsphere and proxmox data:
+everything goes into a venv, debian and ubuntu refuse a plain `pip install`. python 3.12+,
+no 3.12 (debian 12 has 3.11) means [docker](#docker):
+
+```sh
+sudo apt install python3-venv      # debian and ubuntu, once
+python3 -m venv ~/clont-venv && . ~/clont-venv/bin/activate
+```
+
+no cloud, no vcenter — a full report on fake vsphere, proxmox and aws data:
 
 ```sh
 pip install 'clont[demo]' && clont demo
@@ -103,6 +118,8 @@ CLONT_PVE_PASSWORD=... clont run --once --summary -
 
 pve's own ca: `CLONT_PVE_CA_BUNDLE=pve-root-ca.pem` (from `/etc/pve/` on a node), or
 `CLONT_PVE_INSECURE=1`. a port other than 8006: `CLONT_PVE_HOST=host:port`.
+
+a scan prints the report and what went wrong, `-v` adds clont's own log.
 
 your own aws account, no role and no yaml — whatever creds your shell already has
 (profile, sso, env keys, instance role):
@@ -163,7 +180,7 @@ the minimal one is in [docs/setup-cloud.md](docs/setup-cloud.md#4-write-clontyam
 
 ### pip
 
-python 3.12+. the quickest way to see what clont finds:
+python 3.12+, `sudo apt install python3-venv` first on debian and ubuntu:
 
 ```sh
 python3 -m venv ~/clont-venv
@@ -191,6 +208,8 @@ docker run -d --name clont --restart unless-stopped \
   ghcr.io/clont-app/clont:0.7.1
 docker logs -f clont
 ```
+
+a look at fake data first: `docker run --rm ghcr.io/clont-app/clont demo`.
 
 ### kubernetes (helm)
 

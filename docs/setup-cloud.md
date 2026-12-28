@@ -209,6 +209,7 @@ you will run it on a server later. installing locally first means you can check
 your aws access before any deploy.
 
 ```sh
+sudo apt install python3-venv      # debian and ubuntu, once
 python3 -m venv ~/clont-venv
 ~/clont-venv/bin/pip install clont
 ~/clont-venv/bin/clont --version

@@ -40,15 +40,17 @@ you will run it on a server later. installing locally first means you can check
 the vcenter access before any deploy.
 
 ```sh
-python3 -m venv ~/clont-venv
-~/clont-venv/bin/pip install 'clont[vsphere,k8s]'
-~/clont-venv/bin/clont --version
+sudo apt install python3-venv      # debian and ubuntu, once
+python3 -m venv ~/clont-venv && . ~/clont-venv/bin/activate
+pip install 'clont[vsphere,k8s]'
+clont --version
 ```
 
 note the `[vsphere,k8s]` — a plain `pip install clont` does aws and proxmox only and
 will fail with `ModuleNotFoundError: pyvmomi`. the docker image already has both.
 
-below, `clont` means `~/clont-venv/bin/clont`.
+below, `clont` is the one in the venv, a new shell needs `. ~/clont-venv/bin/activate`
+again.
 
 ## 2. a read-only vcenter account
 
@@ -272,12 +274,13 @@ read it in this order:
 1. **is there an `errors:` block at the bottom?** that's the first thing to look
    at. wrong endpoint, bad credentials and tls problems all name themselves here.
 2. **`costs=`** above 0 means vcenter was read and the card applied.
-3. **the startup log lines about node mapping** (if you did step 5): `mapped 4/5
-   nodes` and the reason for the one that didn't.
+3. **the startup log lines about node mapping** (if you did step 5), add `-v` to see
+   them: `mapped 4/5 nodes` and the reason for the one that didn't.
 4. **do the monthly totals look like your real spend?** if the site total is far
    off, that's the rate card, not the agent — go back to step 3.
 
-`--summary report.txt` writes the shareable report instead (dollar figure first),
+`--summary report.txt` writes the shareable report instead (dollar figure first, then the
+waste, then every vm with what it costs a month),
 `--summary out.json` the machine-readable one.
 
 ## 7. run it for real
@@ -372,6 +375,7 @@ chart, another namespace, one config each.
 |---|---|
 | `ModuleNotFoundError: pyvmomi` | installed plain `clont`; use `clont[vsphere]` |
 | tls error on connect | self-signed vcenter — point `ca_bundle` at the ca, don't disable verification |
+| `holds more than clont needs: Datastore.FileManagement, …` | the login can change the site. clont never does, but give it a Read-Only user of its own |
 | no onprem data at all | the site has a `rate_card` but no `inventory:` block — it's priced and idle, which is normal while the vcenter account is still being granted |
 | no idle / rightsize findings | `usage_window_days: 0`, or vcenter doesn't retain perf counters that far back |
 | site total under your real bill | the card is missing a cluster — you pay for the whole pool whether it's full or not, so every cluster needs covering |

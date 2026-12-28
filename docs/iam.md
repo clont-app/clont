@@ -619,6 +619,8 @@ three things worth knowing:
   [setup-onprem.md](setup-onprem.md#optional-datastorebrowse-for-the-file-list).
   the browse is `SearchDatastoreSubFolders_Task`, a read; preflight checks the
   grant with `HasPrivilegeOnEntities` and a missing one is a warning, never fatal.
+- **a login that can do more gets a warning.** the same call asks for a few privileges
+  that change a site (power off, delete, snapshot, ...) and clont names the ones it holds.
 - **`Cns.Searchable` is optional too**, vcenter only: `cns-leftover` lists csi
   volumes with `CnsQueryVolume` (a read, `/vsanHealth` endpoint, same session).
   without it one warning, no verdict.
@@ -648,9 +650,13 @@ there is one `POST /access/ticket`, the login itself.
 | a node's `ceph/pool`, `/cluster/ceph/metadata` | a pool's copies and raw size, which nodes hold ceph's disks |
 | a node's `tasks`, `/cluster/replication` | what is moving right now, that is never a leftover |
 | a node's `subscription` | level, sockets, due date. pve sends the key along, clont drops it |
-| `/access/permissions` | what the token itself may see |
+| `/access/permissions` | what the token itself may see and do |
 
-three things worth knowing:
+four things worth knowing:
+
+- **anything but a `GET` is refused in the code**, before it's sent. the one exception is
+  the login of a user with a password, a token needs none. a login that holds more than
+  audit rights gets a warning that names them.
 
 - **clont never asks for more than PVEAuditor.** pve lists the guest volumes on ceph,
   nfs and dir storages only to a token that may change disks. clont stays read-only

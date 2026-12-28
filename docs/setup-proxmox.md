@@ -42,7 +42,8 @@ pveum user token add clont@pve ro --privsep 0   # prints the secret once
 ```
 
 - `PVEAuditor` is built in and can only look. **it is all clont ever needs** — if
-  something asks you for more, it isn't clont.
+  something asks you for more, it isn't clont. a token that can do more works, and
+  clont names what it holds and doesn't need.
 - keep the grant on `/`. guests the token can't see leave disks that look like
   nobody's, so with a narrower grant clont judges no leftover volumes at all.
 - `--privsep 0` lets the token use the user's grant. with `--privsep 1` it holds
@@ -53,8 +54,9 @@ what it reads, call by call: [iam.md](iam.md#own-iron-a-proxmox-ve-token).
 ## 2. a first look, no yaml
 
 ```sh
-python3 -m venv ~/clont-venv
-~/clont-venv/bin/pip install clont
+sudo apt install python3-venv                # debian and ubuntu, once
+python3 -m venv ~/clont-venv && . ~/clont-venv/bin/activate
+pip install clont
 
 scp root@pve-1.lab.local:/etc/pve/pve-root-ca.pem .   # the ca pve signs its nodes with
 
@@ -62,8 +64,11 @@ export CLONT_PVE_HOST=pve-1.lab.local        # any node, host:port if it isn't 8
 export CLONT_PVE_USER='clont@pve!ro'         # user@realm!token, keep the single quotes
 export CLONT_PVE_PASSWORD='...'              # the token secret
 export CLONT_PVE_CA_BUNDLE=pve-root-ca.pem   # leave it out if a public ca signed your nodes
-~/clont-venv/bin/clont run --once --summary report.txt
+clont run --once --summary report.txt
 ```
+
+the venv because debian and ubuntu refuse a plain `pip install`. a new shell needs the
+`. ~/clont-venv/bin/activate` again.
 
 one cycle, then it exits. the report of a three-node lab with little to find, long lines
 cut:
@@ -84,13 +89,15 @@ cut:
    $35.56   vm
 ```
 
-`headroom` is what you pay for and no guest uses. for a report with more in it, off a
-made-up cluster: `~/clont-venv/bin/pip install 'clont[demo]'`, then `clont demo`.
+`headroom` is what you pay for and no guest uses. the same report has every guest with its
+month. for one with more in it, off a made-up cluster: `clont demo`.
+
+the screen stays quiet unless something is wrong, `-v` shows what clont does.
 
 the prices come off a default card, 575 a month per node, and the report says so. they
 rank the waste, they aren't your costs yet.
 
-no python 3.12? the image does the same, with the variables above exported:
+no python 3.12 (debian 12 has 3.11)? the image does the same, with the variables above exported:
 
 ```sh
 chmod 644 pve-root-ca.pem      # the container is not root
@@ -99,7 +106,7 @@ docker run --rm -e CLONT_PVE_HOST -e CLONT_PVE_USER -e CLONT_PVE_PASSWORD \
   ghcr.io/clont-app/clont:0.7.1 run --once --summary -
 ```
 
-below, `clont` means `~/clont-venv/bin/clont`.
+below, `clont` is the one in the venv.
 
 ## 3. write the rate card
 
@@ -501,8 +508,9 @@ all under `finops:`, the rest is in [configuration.md](configuration.md).
 | what you see | usually |
 |---|---|
 | `login refused for clont@pve!ro` | the secret or the token id. the shell may have eaten the `!`, put it in single quotes |
+| `holds more than clont needs: VM.Allocate, …` | the login can change the cluster. clont only sends `GET`s, but give it a `PVEAuditor` token of its own |
 | `Permission check failed (/, Sys.Audit)` | the token has no role: `--privsep 1` without a grant of its own, or the grant isn't on `/` |
-| `unable to get local issuer certificate` | pve signs its own certificates, point `ca_bundle` at `pve-root-ca.pem`. don't turn `verify_ssl` off |
+| `unable to get local issuer certificate` | pve signs its own certificates, point `ca_bundle` (or `CLONT_PVE_CA_BUNDLE`) at a copy of `/etc/pve/pve-root-ca.pem`. don't turn `verify_ssl` off |
 | `Hostname mismatch` | the certificate doesn't have the name in `endpoint`. a node's has its name and its ip, pbs and pdm have the name only |
 | `redirect to …, not followed with the token` | `endpoint` is a proxy that sends you on, name the node itself |
 | `no json came back` | something else answers on that port |

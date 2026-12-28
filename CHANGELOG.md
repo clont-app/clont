@@ -1,5 +1,34 @@
 # changelog
 
+## unreleased
+
+### features
+
+- the report lists what each vm and container costs a month, vmware and proxmox, biggest
+  first, with its share of the backup server and its traffic. the free capacity under it
+  makes the sum the whole card. all of them in `--summary x.json` as `guest_costs`
+- `clont demo` runs in the docker image and without the `demo` extra: the two hypervisors,
+  the extra adds the aws account
+- a login that can do more than read is named in a warning: proxmox, backup server, vcenter
+
+### changes
+
+- `clont run --summary` prints the report and what went wrong, `-v` adds the log. the
+  cloudwatch note only comes with an aws account
+- a report with no cloud in it doesn't talk about cloud waste, on-demand prices and
+  us-east-1 any more
+- no starter `clont.yaml` when a site comes from the env, and the one written otherwise has
+  a proxmox example
+
+### fixes
+
+- a refused certificate says what to do: which file to copy off the server and where to
+  name it, or that the name isn't in it. a `ca_bundle` that isn't there is named too
+- a proxmox login without a role gets the command that gives it one
+- the proxmox and backup readers refuse anything but a `GET` before it is sent, as the
+  datacenter manager one did
+- docs: the install steps work on a clean debian and ubuntu
+
 ## 0.7.1
 
 ### fixes
