@@ -13,6 +13,7 @@ from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.demo import proxmox as pve_demo
 from clont.demo import vsphere as vsphere_demo
 from clont.finops.models import CostRecord
+from clont.finops.onprem.config import OnPremSite
 from clont.finops.onprem.costs import OnPremCostCollector
 from clont.reporting.guests import guest_costs
 from clont.reporting.summary import (
@@ -22,6 +23,8 @@ from clont.reporting.summary import (
     render,
     summarize,
 )
+
+from tests.test_onprem_costs import CARD, HOSTS, POOL_MONTHLY, VMS, FakeProvider, site_inventory
 
 TODAY = date(2026, 12, 28)
 
@@ -91,9 +94,34 @@ def test_a_guest_is_what_it_was_in_the_last_pass_of_its_own_site():
     ]
 
 
-def test_an_overcommitted_pool_has_no_free_capacity_not_less_than_none():
-    found = guest_costs([vm("web", "qemu/1", "9"), record("headroom", headroom_monthly="-40")])
-    assert found.free == 0 and found.total == 9
+def test_one_overcommitted_pool_leaves_the_next_ones_free_capacity_alone():
+    records = [
+        vm("web", "qemu/1", "49"), record("headroom", headroom_monthly="-40"),
+        vm("dns", "qemu/2", "3", cluster="far"),
+        record("headroom", cluster="far", headroom_monthly="6"),
+    ]
+    found = guest_costs(records)
+    assert (found.free, found.over, found.total) == (6, 40, 18)
+    text = report(*records)
+    assert "$6.00   free capacity" in text and "-$40.00   overcommit" in text
+    assert "$18.00   all together" in text
+
+
+@pytest.mark.parametrize("guests", [1, 6, 20])
+def test_the_list_adds_up_to_the_card_however_much_is_reserved(guests):
+    # 4 vcpu and 8 gib each, on 8 cores and 64 gib
+    base = VMS["vim.VirtualMachine:vm-10"]
+    names = [f"vim.VirtualMachine:vm-{n}" for n in range(guests)]
+    hosts = {key: host | {"vm": names} for key, host in HOSTS.items()}
+    site = site_inventory(hosts=hosts, vms={n: base | {"name": n[-5:]} for n in names})
+    records = OnPremCostCollector(
+        FakeProvider(OnPremSite.model_validate(CARD), site)
+    ).collect(Period(start=TODAY, end=TODAY))
+    found = guest_costs(records)
+    assert len(found.guests) == guests
+    assert found.total == pytest.approx(Decimal(POOL_MONTHLY), rel=Decimal("0.0001"))
+    assert bool(found.over) is (guests > 1) and bool(found.free) is (guests == 1)
+    assert "$7,300.00   all together" in report(*records)
 
 
 def test_aws_and_records_without_a_guest_make_no_guests():
@@ -128,6 +156,15 @@ def test_the_report_has_a_line_a_guest():
         "$12.00 free capacity, paid for all the same".split(),
         "$75.00 all together".split(),
     ]
+
+
+def test_two_clusters_of_one_name_are_told_apart_by_the_site():
+    # a standalone node is called `pve` unless someone named it
+    text = report(
+        vm("web", "qemu/101", "5", alias="home", cluster="pve"),
+        vm("web", "qemu/101", "5", alias="office", cluster="pve"),
+    )
+    assert "[home/pve]" in text and "[office/pve]" in text
 
 
 def test_a_guest_names_its_cluster_only_when_there_are_several():

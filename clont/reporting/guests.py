@@ -50,12 +50,14 @@ class GuestCosts:
     currency: str = "USD"
     # capacity no guest reserves, paid for all the same
     free: Decimal = Decimal(0)
+    # what the guests of an overcommitted cluster reserve beyond it. nobody pays it twice
+    over: Decimal = Decimal(0)
     # backups of a host, or of a guest that isn't there any more
     other_backups: Decimal = Decimal(0)
 
     @property
     def total(self) -> Decimal:
-        return sum((g.amount for g in self.guests), self.free + self.other_backups)
+        return sum((g.amount for g in self.guests), self.free + self.other_backups - self.over)
 
 
 def guest_costs(records: Iterable[CostRecord]) -> GuestCosts:
@@ -73,14 +75,16 @@ def guest_costs(records: Iterable[CostRecord]) -> GuestCosts:
 
     traffic: dict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
     backup: dict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
-    free = other = Decimal(0)
+    free = over = other = Decimal(0)
     for record in ours:
         if record.service == "network":
             traffic[_key(record)] += record.cost.amount
         if record.period.end != last.get(record.alias):
             continue
         if record.service == "headroom":
-            free += max(_number(record, "headroom_monthly"), Decimal(0))
+            left = _number(record, "headroom_monthly")
+            free += max(left, Decimal(0))
+            over += max(-left, Decimal(0))
         elif record.service == "backup":
             if record.dimensions.get("moref"):
                 backup[_key(record)] += _number(record, "monthly")
@@ -113,7 +117,7 @@ def guest_costs(records: Iterable[CostRecord]) -> GuestCosts:
         )
     guests.sort(key=lambda g: (-g.amount, g.account, g.name))
     currency = guests[0].currency if guests else "USD"
-    return GuestCosts(guests=guests, currency=currency, free=free, other_backups=other)
+    return GuestCosts(guests=guests, currency=currency, free=free, over=over, other_backups=other)
 
 
 def _key(record: CostRecord) -> tuple[str | None, str]:

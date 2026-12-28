@@ -305,7 +305,7 @@ clont run --summary out --format json  # extension picks the format; this wins
 
 | format | from | for |
 |---|---|---|
-| `text` | `-`, any other extension | you, right after the run — just counts |
+| `text` | `-`, any other extension | you, right after the run — counts, and what each vm costs |
 | `report` | `.txt` | the person you're sending it to |
 | `json` | `.json` | scripts, dashboards |
 

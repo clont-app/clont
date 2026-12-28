@@ -38,7 +38,7 @@ from typing import Any
 from clont.core.errors import ConfigError
 from clont.core.logging import get_logger
 from clont.providers.onprem.inventory import Datastore, GuestVolumes, Vm
-from clont.providers.onprem.proxmox import ProxmoxError, ProxmoxInventory, _rows, _text
+from clont.providers.onprem.proxmox import NoPermission, ProxmoxError, ProxmoxInventory, _rows, _text
 
 log = get_logger("clont.providers.onprem.pdm")
 
@@ -173,7 +173,11 @@ class PdmRemote(ProxmoxInventory):
         if not self._headers:
             self._ssl = self._ssl_context()
             self._headers = self._login()
-        return sorted({_text(r.get("remote")) for r in _rows(self.get(REMOTES))} - {""})
+        try:
+            found = _rows(self.get(REMOTES))
+        except NoPermission as exc:
+            raise NoPermission(f"{exc}. {self._role_hint()}") from None
+        return sorted({_text(r.get("remote")) for r in found} - {""})
 
     def _call(
         self,

@@ -313,3 +313,11 @@ def test_findings_worth_nothing_are_not_money_wasted():
     text = render_report(summarize(Batch(recommendations=[rec]), accounts=["a"]))
     assert "you're wasting" not in text and "$0.00 / month" not in text
     assert "no recoverable waste found" in text and "1 finding(s)" in text
+
+
+def test_a_scan_that_broke_off_with_a_finding_worth_nothing_says_both():
+    rec = Recommendation(cloud="aws", service="ec2", resource=_resource(), summary="idle",
+                         estimated_savings=Money(amount=Decimal(0)))
+    text = render(summarize(Batch(recommendations=[rec], errors=["cost: x"])), SummaryFormat.REPORT)
+    assert "no recoverable waste found - this scan did not complete" in text
+    assert "nothing to report" not in text

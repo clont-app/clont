@@ -28,7 +28,7 @@ from clont.reporting.summary import ScanSummary, summarize
 def has_aws() -> bool:
     """moto fakes the aws account. the docker image and a plain install don't have it"""
     try:
-        import moto  # noqa: F401
+        from moto import mock_aws  # noqa: F401
     except ImportError:
         return False
     return True

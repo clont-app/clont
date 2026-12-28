@@ -18,7 +18,8 @@ beats both.
 
 - the file is **validated on startup** (pydantic), so a typo fails fast with a
   clear message instead of silently doing nothing.
-- if there's no config file, clont **writes one with defaults** and carries on.
+- if there's no config file, clont **writes one with defaults** and carries on. not when
+  `CLONT_PVE_HOST` or `CLONT_VSPHERE_HOST` is set, then the env is the config.
 - cloud access (`role_arn`) lives in the config, not on the command line. see
   [docs/iam.md](iam.md).
 

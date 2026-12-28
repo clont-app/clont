@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import types
 from collections import Counter
 from datetime import date
 
@@ -162,9 +163,10 @@ def test_cli_prints_the_report_between_two_marks():
     assert "CLOUD WASTE REPORT" not in first + last
 
 
-def test_without_moto_the_demo_is_the_two_hypervisors(monkeypatch):
+@pytest.mark.parametrize("moto", [None, types.ModuleType("moto")], ids=["none", "too old"])
+def test_without_moto_the_demo_is_the_two_hypervisors(monkeypatch, moto):
     # the docker image, and a plain `pip install clont`
-    monkeypatch.setitem(sys.modules, "moto", None)
+    monkeypatch.setitem(sys.modules, "moto", moto)
     result = CliRunner().invoke(_app(), [])
     assert result.exit_code == 0, result.output
     assert "clont[demo]" in result.stderr

@@ -138,8 +138,8 @@ BROWSE_POLL_SECONDS = 2
 # the one privilege the browse needs beyond Read-Only
 BROWSE_GRANT = "Datastore.Browse"
 OWN_CA = (
-    "vcenter signs its own: its start page links the root ca certificates, name the .pem in "
-    "ca_bundle, or in CLONT_VSPHERE_CA_BUNDLE without a yaml"
+    "vcenter signs its own: its start page links a zip of the root ca certificates, name the one "
+    "in it in ca_bundle, or in CLONT_VSPHERE_CA_BUNDLE without a yaml"
 )
 # asked about at login, one from each way a login could change a site
 WRITE_PROBES = (

@@ -141,7 +141,7 @@ def test_a_vcenter_and_a_proxmox_cluster_together(env, monkeypatch):
     assert config.onprem[cfg.ENV_PVE_ALIAS].inventory.kind == "proxmox"
 
 
-def test_yaml_onprem_wins_and_env_does_nothing(env):
+def test_yaml_onprem_wins_and_env_does_nothing(env, caplog):
     (env / "clont.yaml").write_text(
         "onprem:\n"
         "  lab:\n"
@@ -152,6 +152,9 @@ def test_yaml_onprem_wins_and_env_does_nothing(env):
     config = cfg.load()
     assert list(config.onprem) == ["lab"]
     assert not config.onprem["lab"].default_card
+    # loud enough for a quiet scan, it's not the cluster that was asked for
+    (said,) = [r for r in caplog.records if "friends ignored" in r.getMessage()]
+    assert said.levelno == logging.WARNING and "CLONT_PVE_HOST" in said.getMessage()
 
 
 def test_no_env_means_no_site(env, monkeypatch):
@@ -212,6 +215,25 @@ def test_a_scan_says_what_matters_and_not_how_it_went(env, logins, caplog):
     result = CliRunner().invoke(app, ["run", "--summary", "-", "-v"])
     assert result.exit_code == 0, result.output
     assert [r for r in _logged(caplog) if r.levelno == logging.INFO]
+
+
+def test_a_site_that_was_not_read_is_not_listed_as_scanned(env, logins, tmp_path, monkeypatch):
+    monkeypatch.setenv(cfg.VSPHERE_HOST_ENV, "vc.example")
+    monkeypatch.setenv(cfg.VSPHERE_USER_ENV, "u")
+    monkeypatch.setenv(cfg.VSPHERE_PASSWORD_ENV, "p")
+
+    def refuse(*args, **kwargs):
+        raise OSError("no route to host")
+
+    monkeypatch.setattr(provider_mod, "VsphereInventory", refuse)
+    out = tmp_path / "report.txt"
+    result = CliRunner().invoke(app, ["run", "--summary", str(out)])
+    assert result.exit_code == 0, result.output
+    text = out.read_text()
+    assert "vcenter (login failed, not scanned)" in text
+    assert "proxmox (default rate-card prices" in text
+    # nothing of it was priced, so no note on its prices
+    assert "note: proxmox priced with" in result.output
 
 
 def test_the_report_of_a_proxmox_scan_has_no_cloud_words(env, logins, tmp_path):

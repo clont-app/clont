@@ -223,3 +223,29 @@ def test_a_scan_is_quiet_unless_asked(agent_for, tmp_path, wanted, args, level):
         assert root.level == level
     finally:
         root.setLevel(before)
+
+
+def test_a_scan_with_no_config_says_it_wrote_one(agent_for, tmp_path, monkeypatch):
+    agent_for()
+    # `--config clnt.yaml`, a typo
+    typo = tmp_path / "clnt.yaml"
+    monkeypatch.setenv("CLONT_CONFIG", str(typo))
+    monkeypatch.setenv(run_mod.cfg.AWS_CURRENT_CREDS_ENV, "0")
+    for first in (True, False):
+        result = runner.invoke(app, ["run", "--summary", "-", "--config", str(typo)])
+        assert result.exit_code == 0, result.output
+        told = f"no config at {typo}, wrote one with defaults" in result.stderr
+        # the second time it's there
+        assert told is first
+
+
+def test_pdm_remotes_are_the_site_they_came_through():
+    site = run_mod.cfg.OnPremSite.model_validate({
+        "rate_card": {"hardware_amortization": 100},
+        "inventory": {"kind": "proxmox", "endpoint": "p", "username": "u@pve!t", "password": "s"},
+    })
+    priced = site.model_copy(update={"inventory": None})
+    settings = run_mod.cfg.Config(onprem={"dc": site, "dc2": site, "card": priced})
+    assert run_mod._accounts(settings, {"dc/a", "dc/b"}) == [
+        "dc", "dc2 (login failed, not scanned)", "card (no inventory block, not scanned)",
+    ]

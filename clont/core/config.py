@@ -782,7 +782,7 @@ def load() -> Config:
         if not os.environ.get(host_env, "").strip():
             continue
         if config.onprem:
-            log.info("onprem is set in %s, %s and friends ignored", config_path(), host_env)
+            log.warning("onprem is set in %s, %s and friends ignored", config_path(), host_env)
             continue
         site = read()
         log.warning(

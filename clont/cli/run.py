@@ -45,6 +45,7 @@ CURRENT_CREDS_NOTE = "current aws credentials, no role"
 
 
 NOT_SCANNED_NOTE = "login failed, not scanned"
+NO_INVENTORY_NOTE = "no inventory block, not scanned"
 
 
 def _aws_label(alias: str, account: cfg.AWSConfig, live: set[str] | None) -> str:
@@ -59,12 +60,22 @@ def _live(agent) -> set[str] | None:
     return None if providers is None else {p.alias for p in providers}
 
 
+def _site_live(alias: str, live: set[str] | None) -> bool:
+    # through pdm a site is its remotes, `<site>/<remote>` each
+    return live is None or any(name == alias or name.startswith(f"{alias}/") for name in live)
+
+
+def _site_label(alias: str, site: cfg.OnPremSite, live: set[str] | None) -> str:
+    if site.inventory is None:
+        return f"{alias} ({NO_INVENTORY_NOTE})"
+    if not _site_live(alias, live):
+        return f"{alias} ({NOT_SCANNED_NOTE})"
+    return f"{alias} ({DEFAULT_CARD_NOTE})" if site.default_card else alias
+
+
 def _accounts(settings: cfg.Config, live: set[str] | None = None) -> list[str]:
     """aliases for the summary. a site on the built-in card says so next to its name"""
-    onprem = [
-        f"{alias} ({DEFAULT_CARD_NOTE})" if site.default_card else alias
-        for alias, site in settings.onprem.items()
-    ]
+    onprem = [_site_label(alias, site, live) for alias, site in settings.onprem.items()]
     aws = [_aws_label(alias, account, live) for alias, account in settings.aws.items()]
     # onprem sites count too, else an iron-only scan reports "no accounts"
     return [*aws, *onprem]
@@ -150,7 +161,11 @@ def run(
     configure(logging.WARNING if quiet else logging.INFO)
     if config:
         os.environ["CLONT_CONFIG"] = config
-    cfg.ensure()                      # write a default config on first run
+    existed = cfg.config_path().is_file()
+    path = cfg.ensure()               # write a default config on first run
+    if quiet and not existed and path.is_file():
+        # a typo in --config ends up here too
+        typer.echo(f"no config at {path}, wrote one with defaults", err=True)
     settings, agent = _agent(quiet)
 
     if summary:
@@ -164,10 +179,14 @@ def run(
         # the ad-hoc scan is the one caller that must see today's numbers, so it
         # pays for a full refresh instead of reusing the daemon's cadence cache
         batch, _delivered = agent.run_cycle(force=True)
-        defaulted = [alias for alias, site in settings.onprem.items() if site.default_card]
+        live = _live(agent)
+        defaulted = [
+            alias for alias, site in settings.onprem.items()
+            if site.default_card and _site_live(alias, live)
+        ]
         report = summarize(
             batch,
-            accounts=_accounts(settings, _live(agent)),
+            accounts=_accounts(settings, live),
             clouds=_clouds(settings),
             duration_seconds=time.monotonic() - started,
             generated_at=generated_at,

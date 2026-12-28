@@ -302,8 +302,10 @@ def test_a_login_with_no_role_is_told_pdms_own(data, monkeypatch):
         raise urllib.error.HTTPError(request.full_url, 403, "permission check failed", {}, None)
 
     monkeypatch.setattr(via, "_fetch", refuse)
-    with pytest.raises(NoPermission, match="ResourceAuditor role on /resource"):
-        via.connect()
+    # the list of remotes is asked for first, before any of them is opened
+    for ask in (via.connect, via.remotes):
+        with pytest.raises(NoPermission, match="ResourceAuditor role on /resource"):
+            ask()
 
 
 def test_what_the_login_may_do_isnt_asked_through_pdm(data):

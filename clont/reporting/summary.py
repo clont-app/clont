@@ -281,7 +281,9 @@ def _money(amount: Decimal, currency: str) -> str:
     """always 2dp with thousands separators, symbol when we know one"""
     rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     symbol = _CURRENCY_SYMBOLS.get(currency.upper())
-    return f"{symbol}{rounded:,.2f}" if symbol else f"{rounded:,.2f} {currency}"
+    if not symbol:
+        return f"{rounded:,.2f} {currency}"
+    return f"{'-' if rounded < 0 else ''}{symbol}{abs(rounded):,.2f}"
 
 
 def _size(guest: GuestSpend) -> str:
@@ -305,16 +307,21 @@ def _guest_lines(costs: GuestCosts, limit: int) -> list[str]:
     beside = [
         (costs.other_backups, "backups of hosts and of guests that are gone"),
         (costs.free, "free capacity, paid for all the same"),
+        (-costs.over, "overcommit, the guests reserve more than there is"),
     ]
-    pad = max(len(_money(a, costs.currency)) for a in (costs.total, costs.free))
+    amounts = (costs.total, shown[0].amount, *(amount for amount, _ in beside))
+    pad = max(len(_money(a, costs.currency)) for a in amounts)
     wide = max(len(g.name) for g in shown)
     ids = max(len(g.number or "") for g in shown)
     # a name is enough while there is one cluster
-    several = len({(g.account, g.cluster) for g in costs.guests}) > 1
+    clusters = {(g.account, g.cluster) for g in costs.guests}
+    # two standalone nodes are both called `pve`
+    twins = len({cluster for _, cluster in clusters}) < len(clusters)
     lines = []
     for guest in shown:
         number = f"{guest.number or '':<{ids}}  " if ids else ""
-        where = f"[{guest.cluster}]  " if several else ""
+        cluster = f"{guest.account}/{guest.cluster}" if twins else guest.cluster
+        where = f"[{cluster}]  " if len(clusters) > 1 else ""
         lines.append(
             f"  {_money(guest.amount, guest.currency).rjust(pad)}   "
             f"{number}{guest.name:<{wide}}  {where}{_size(guest)}"
@@ -356,7 +363,8 @@ def render_report(summary: ScanSummary) -> str:
             )
     elif summary.errors:
         # "no waste found" would read as an all-clear; the scan never ran
-        lines.append("  nothing to report - this scan did not complete")
+        nothing = "no recoverable waste found" if summary.recommendations else "nothing to report"
+        lines.append(f"  {nothing} - this scan did not complete")
     elif not summary.accounts:
         lines.append("  no accounts configured - nothing was scanned")
     else:

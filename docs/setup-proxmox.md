@@ -222,7 +222,8 @@ you can add.
 | container with neither | its p95 cores once there are two days of rrd, before that ram and disks only |
 
 - the part of the cluster no guest uses is a `headroom` line, so the total is always
-  your card.
+  your card. guests that reserve more than the cluster has, vcpus mostly, are more than the
+  card together, so there the line is negative and the report calls it `overcommit`.
 - the days come off each node's and guest's rrd, the last month of them. a day every node
   was off is in it too, with every guest off: the iron is paid for either way.
   `inventory.backfill: false` starts with today instead.

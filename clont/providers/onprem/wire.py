@@ -31,6 +31,9 @@ def tls_context(*, verify: bool, ca_bundle: str | None) -> ssl.SSLContext:
         raise ConfigError(f"ca_bundle {ca_bundle}: no such file") from None
     except ssl.SSLError as exc:
         raise ConfigError(f"ca_bundle {ca_bundle} is not a pem certificate: {exc}") from None
+    except OSError as exc:
+        # not readable for clont's user, or the directory docker makes of a missing mount
+        raise ConfigError(f"ca_bundle {ca_bundle}: {exc.strerror}") from None
     if ca_bundle:
         # pve's own ca had no key usage before pve-cluster 9.1.2, python 3.13 and up refuse
         # one like that even when it is named. the chain and the name are still checked

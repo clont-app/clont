@@ -196,6 +196,8 @@ def test_a_refused_certificate_says_what_to_do(serve, old_pve, tmp_path, reader,
     missing = str(tmp_path / "gone.pem")
     assert _refused(reader, server, ca_bundle=missing) == f"ca_bundle {missing}: no such file"
     assert "is not a pem certificate" in _refused(reader, server, ca_bundle=str(ours / "leaf.cnf"))
+    # docker makes a directory of a mount whose file isn't there
+    assert _refused(reader, server, ca_bundle=str(other)) == f"ca_bundle {other}: Is a directory"
     # none of them got as far as sending the token
     assert server.seen == []
 
