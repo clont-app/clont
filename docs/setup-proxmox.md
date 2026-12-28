@@ -70,13 +70,12 @@ clont run --once --summary report.txt
 the venv because debian and ubuntu refuse a plain `pip install`. a new shell needs the
 `. ~/clont-venv/bin/activate` again.
 
-one cycle, then it exits. the report of a three-node lab with little to find, long lines
-cut:
+one cycle, then it exits. a real cluster takes a minute or two, most of it is the nodes
+putting their report together. the report of a three-node lab with little to find, long
+lines cut:
 
 ```
-  you're wasting
-    $0.00 / month
-    $0.00 / year
+  no recoverable waste found in this scan
 
   2 finding(s) across 1 account(s): proxmox (default rate-card prices, not your real costs)
 
@@ -85,12 +84,18 @@ cut:
   $0.00/mo   x1    thin-overcommit (waste)
                - pve-2/local-lvm [lab-pve]  $0.00/mo  pve-2/local-lvm is thin-provisioned 1.53x: …
 
-  $531.63   headroom
-   $35.56   vm
+     $86.65   vm 100  web-small  1 vcpu, 1 GiB ram
+     $79.85   ct 200  ct-dns     1 vcpu, 0.5 GiB ram, 1 GiB disk
+     $48.75   ct 201  ct-free    0.6 vcpu, 0.2 GiB ram, 1 GiB disk
+      $0.00   vm 102  big-idle   4 vcpu, 4 GiB ram, stopped
+      $0.00   vm 101  old-build  2 vcpu, 2 GiB ram, stopped
+  $1,509.75   free capacity, paid for all the same
+  $1,725.00   all together
 ```
 
-`headroom` is what you pay for and no guest uses. the same report has every guest with its
-month. for one with more in it, off a made-up cluster: `clont demo`.
+the list is every guest's share of what the cluster costs a month, how it is split is
+[below](#what-a-guest-costs). for a report with more in it, off a made-up cluster:
+`clont demo`.
 
 the screen stays quiet unless something is wrong, `-v` shows what clont does.
 

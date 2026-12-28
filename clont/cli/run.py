@@ -157,6 +157,10 @@ def run(
         summary_format = _resolve_format(fmt, summary)   # validate before collecting
         started = time.monotonic()
         generated_at = datetime.now(UTC)
+        # stderr, a scan can take minutes and says nothing else
+        names = ", ".join([*settings.aws, *settings.onprem, *settings.kubernetes])
+        if names:
+            typer.echo(f"scanning {names}, this can take a few minutes ...", err=True)
         # the ad-hoc scan is the one caller that must see today's numbers, so it
         # pays for a full refresh instead of reusing the daemon's cadence cache
         batch, _delivered = agent.run_cycle(force=True)

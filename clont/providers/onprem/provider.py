@@ -171,6 +171,11 @@ class OnPremProvider:
 
     def authenticate(self) -> None:
         """Log in once and out again, to fail at startup rather than at the first pass."""
+        if not self._config.verify_ssl:
+            # here and not in the session, a pass opens several
+            log.warning(
+                "%s tls verification is off for %s", self._config.kind, self._config.endpoint
+            )
         with self._session() as session:
             self.account_id = session.instance_uuid
             held = session.write_grants()

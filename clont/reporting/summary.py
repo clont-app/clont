@@ -347,7 +347,7 @@ def render_report(summary: ScanSummary) -> str:
 
     lines = [_RULE, " CLOUD WASTE REPORT" if listed else " WASTE REPORT", _RULE, ""]
 
-    if summary.estimated_savings:
+    if any(total.amount for total in summary.estimated_savings):
         lines.append("  you're wasting")
         for total in summary.estimated_savings:
             lines.append(f"    {_money(total.amount, total.currency)} / month")

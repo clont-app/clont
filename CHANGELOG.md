@@ -15,6 +15,8 @@
 
 - `clont run --summary` prints the report and what went wrong, `-v` adds the log. the
   cloudwatch note only comes with an aws account
+- a scan says on the screen that it started, a real cluster takes a minute or two
+- a scan whose findings are all worth nothing says so instead of "you're wasting $0.00"
 - a report with no cloud in it doesn't talk about cloud waste, on-demand prices and
   us-east-1 any more
 - no starter `clont.yaml` when a site comes from the env, and the one written otherwise has

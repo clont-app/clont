@@ -306,3 +306,10 @@ def test_only_a_cloud_price_can_be_another_regions():
         return summarize(Batch(recommendations=[rec])).approximate_pricing
 
     assert approximate(Cloud.AWS) and not approximate(Cloud.ONPREM)
+
+
+def test_findings_worth_nothing_are_not_money_wasted():
+    rec = _rec("old-vm-snapshot", "web", "0.00")
+    text = render_report(summarize(Batch(recommendations=[rec]), accounts=["a"]))
+    assert "you're wasting" not in text and "$0.00 / month" not in text
+    assert "no recoverable waste found" in text and "1 finding(s)" in text

@@ -740,12 +740,9 @@ class VsphereInventory:
         return self._vim
 
     def _ssl_context(self) -> ssl.SSLContext:
-        if not self._verify_ssl:
-            # self-signed vcenter certs are the norm in a lab; opting out is the
-            # operator's call and it is never the default
-            log.warning("vsphere tls verification is off for %s", self.endpoint)
-            return ssl._create_unverified_context()  # noqa: S323
-        return tls_context(verify=True, ca_bundle=self._ca_bundle)
+        # self-signed vcenter certs are the norm in a lab; opting out is the
+        # operator's call and it is never the default
+        return tls_context(verify=self._verify_ssl, ca_bundle=self._ca_bundle)
 
 
 def _import_pyvmomi() -> tuple[Any, Any]:

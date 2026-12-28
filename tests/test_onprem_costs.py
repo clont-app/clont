@@ -455,6 +455,20 @@ def test_authenticate_records_the_vcenter_id():
     assert provider.account_id == "uuid-1"
 
 
+def test_tls_turned_off_is_said_once_not_on_every_login(caplog):
+    inventory = INVENTORY | {"verify_ssl": False}
+    provider, logins, now = provider_with(site_inventory(), inventory=inventory)
+    with caplog.at_level(logging.WARNING):
+        provider.authenticate()
+        provider.inventory()
+        now[0] += PASS_TTL_SECONDS + 1
+        provider.inventory()
+    assert len(logins) == 3
+    assert [m for m in caplog.messages if "tls" in m] == [
+        "vsphere tls verification is off for vc1.dc1"
+    ]
+
+
 def test_a_login_that_could_write_is_named_once(caplog):
     provider, _, _ = provider_with(site_inventory())
     with caplog.at_level(logging.WARNING):

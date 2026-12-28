@@ -81,6 +81,8 @@ def test_summary_file_written_and_recap_echoed(agent_for, tmp_path):
     assert data["events"] == 1
     assert data["accounts"] == ["prod"]
     assert "1 account(s): 1 event(s) (0 critical)" in result.output
+    # a scan can take minutes, it says it started and not into the summary
+    assert "scanning prod" in result.stderr and "scanning" not in out.read_text()
 
 
 def test_txt_extension_gets_the_shareable_report(agent_for, tmp_path):
@@ -109,7 +111,7 @@ def test_stdout_stays_the_operator_dump(agent_for):
     result = runner.invoke(app, ["run", "--summary", "-"])
 
     assert result.exit_code == 0, result.output
-    assert result.output.startswith("clont scan summary")
+    assert result.stdout.startswith("clont scan summary")
 
 
 def test_report_format_can_be_asked_for_explicitly(agent_for, tmp_path):

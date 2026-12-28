@@ -1358,8 +1358,6 @@ class ProxmoxInventory:
             raise ConfigError("proxmox session is not connected")
 
     def _ssl_context(self) -> ssl.SSLContext:
-        if not self._verify_ssl:
-            log.warning("proxmox tls verification is off for %s", self.endpoint)
         return tls_context(verify=self._verify_ssl, ca_bundle=self._ca_bundle)
 
 
