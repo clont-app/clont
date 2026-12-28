@@ -92,10 +92,12 @@ from clont.finops.onprem import backups, cns, gc, subscription, volumes
 from clont.finops.onprem.rates import allocate, node_rates
 from clont.providers.onprem.inventory import (
     CloneHistory,
+    Datastore,
     Pool,
     SiteInventory,
     Snapshot,
     Vm,
+    storage_capacity,
     vm_place,
 )
 from clont.providers.onprem.metrics import Usage
@@ -177,6 +179,9 @@ class OnPremWasteCollector:
         priced: list[tuple[Pool, dict]] = []
         ds_rates: dict[str, tuple[str, Decimal]] = {}
         peers = self._peers()
+        # what the clusters on this iron own up to holding: their disks are no leftovers,
+        # and the storage gap is not offered back twice, see `_unaccounted_gib`
+        guests = self._guests()
         verdict = volumes.judge(
             site,
             self._tuning,
@@ -184,6 +189,8 @@ class OnPremWasteCollector:
             getattr(self._provider, "volume_seen", None),
             peers=peers,
             declared=self._shared_storages(),
+            claimed=frozenset().union(*(g.pve_volumes for g in guests)),
+            unread=self._unread_clusters(guests),
         )
         prices = self._prices()
         for pool in site.pools:
@@ -202,7 +209,11 @@ class OnPremWasteCollector:
                     datastore.uid,
                     (pool.key, _handback_rate(result, "storage_gib_month", "storage")),
                 )
-            findings.extend(pool_findings(pool, result, self._tuning, site.clones))
+            findings.extend(
+                pool_findings(
+                    pool, result, self._tuning, site.clones, hypervisor=self._hypervisor
+                )
+            )
             findings.extend(usage_findings(pool, result, site.usage, self._tuning))
             findings.extend(
                 snapshot_findings(
@@ -232,14 +243,12 @@ class OnPremWasteCollector:
             # would just read as a bug in the report
             log.warning("%s: no pool priced, site-wide findings skipped", self._provider.alias)
         else:
-            # what the clusters on this iron own up to holding, so the storage gap is not
-            # offered back twice — see `_unaccounted_gib`
             findings.extend(
                 site_findings(
                     site,
                     rate,
                     self._tuning,
-                    self._guests(),
+                    guests,
                     now=now,
                     ds_rates=ds_rates,
                     cns_clusters=self._cns_clusters(),
@@ -322,6 +331,11 @@ class OnPremWasteCollector:
         """
         ask = getattr(self._provider, "guest_storage", None)
         return list(ask()) if callable(ask) else []
+
+    def _unread_clusters(self, guests: list[GuestStorage]) -> set[str]:
+        """the clusters on this iron whose pv list didn't come back"""
+        failed = set(getattr(self._provider, "guests_unread", ()))
+        return failed | {g.source for g in guests if g.handles is None}
 
     def _peers(self) -> list[gc.Peer]:
         ask = getattr(self._provider, "peer_sites", None)
@@ -425,7 +439,12 @@ def _count_once(findings: list[Finding]) -> list[Finding]:
 
 
 def pool_findings(
-    pool: Pool, priced: dict, tuning: FinOpsTuning, clones: CloneHistory | None = None
+    pool: Pool,
+    priced: dict,
+    tuning: FinOpsTuning,
+    clones: CloneHistory | None = None,
+    *,
+    hypervisor: str = "vsphere",
 ) -> list[Finding]:
     """What one priced pool is paying for and not using. `priced` is `allocate()`'s answer."""
     storage_rate = _handback_rate(priced, "storage_gib_month", "storage")
@@ -434,7 +453,10 @@ def pool_findings(
 
     labels = pool.labels()
     for vm in pool.vms:
-        if vm.powered_on or vm.committed_gib <= 0:
+        if vm.powered_on or vm.node_down or vm.committed_gib <= 0 or vm.volume_owner:
+            continue
+        if vm.linked_clones:
+            # its disk is under every clone's, pve won't remove it
             continue
         # deleting it gives back the blocks it wrote, never the thin promise
         monthly = vm.committed_gib * storage_rate
@@ -447,11 +469,12 @@ def pool_findings(
                 region=pool.key,
                 summary=_disk_summary(vm, clones),
                 monthly=monthly,
+                approximate=vm.guessed_gib > 0,
                 uid=vm.uid,
             )
         )
 
-    out.extend(_host_findings(pool, priced, floor))
+    out.extend(_host_findings(pool, priced, floor, hypervisor))
     out.extend(_thin_findings(pool, tuning))
     return out
 
@@ -621,7 +644,8 @@ def site_findings(
         site.orphan_vms, _SITE, storage_rate, tuning, now, hypervisor=hypervisor
     )
 
-    for vm in site.orphan_vms:
+    # a proxmox guest is always on a node. one here is on a node nobody could size
+    for vm in site.orphan_vms if hypervisor == "vsphere" else ():
         monthly = vm.committed_gib * storage_rate
         if monthly < floor:
             continue
@@ -674,12 +698,19 @@ def site_findings(
     if leftovers is not None:
         out.extend(volume_findings(leftovers, ds_rates or {}, storage_rate, now, floor=floor))
 
-    gap = _unaccounted_gib(site, tuning, guests, swept, verdict, leftovers)
+    gap = _unaccounted_gib(
+        site, tuning, guests, swept, verdict, leftovers, hypervisor=hypervisor
+    )
     if gap is not None and gap.unexplained * storage_rate >= floor:
         if site.volumes is not None:
             what = (
                 "and no listed volume explains — isos, backups, templates, and whatever "
                 "sits on storages whose volume list clont could not judge"
+            )
+        elif hypervisor == "proxmox":
+            what = (
+                "— isos, backups, templates or leftover volumes. inventory.browse is off, so "
+                "this is the size, not the list"
             )
         elif swept is None:
             what = (
@@ -699,7 +730,8 @@ def site_findings(
                 region=_SITE,
                 summary=(
                     f"{_gib(gap.unexplained)} GiB of datastore space no vm accounts for "
-                    f"{what}{gap.credit}{gap.listed_credit}{gap.skipped_note}"
+                    f"{what}{gap.credit}{gap.kept_credit}{gap.listed_credit}"
+                    f"{gap.unsized_note}{gap.skipped_note}"
                 ),
                 monthly=gap.unexplained * storage_rate,
                 approximate=True,
@@ -1114,18 +1146,18 @@ def _pve_snapshot_findings(
     labels: dict[str, str] | None,
 ) -> list[Finding]:
     """old proxmox snapshots, priced only on what the storage says they hold: the ram
-    states of the old ones, and the zfs space of the disks' snapshots once every snapshot
-    is old. with a newer one left the disks' blocks are shared with it, so they aren't
-    offered back"""
+    states and lvm chain volumes of the old ones, and the zfs space of the disks'
+    snapshots once every snapshot is old. with a newer one left the zfs blocks are shared
+    with it, so they aren't offered back"""
     limit = timedelta(days=float(tuning.onprem_snapshot_max_days))
     out: list[Finding] = []
     for vm in vms:
         old = [s for s in vm.snapshots if s.created is not None and now - s.created > limit]
         if not old:
             continue
-        states = sum((s.state_gib or Decimal(0) for s in old), Decimal(0))
+        own = sum((s.own_gib for s in old), Decimal(0))
         disk = vm.snapshot_disk_gib if len(old) == len(vm.snapshots) else None
-        size = states + (disk or Decimal(0))
+        size = own + (disk or Decimal(0))
         out.append(
             Finding(
                 kind=OLD_SNAPSHOT,
@@ -1227,21 +1259,24 @@ def site_storage_rate(priced: Iterable[tuple[Pool, dict]]) -> Decimal | None:
     could be priced at all.
     """
     money = Decimal(0)
-    arrays: dict[str, Decimal] = {}
+    arrays: dict[str, Datastore] = {}
     for pool, result in priced:
         gib = Decimal(str(result["capacity"]["storage_gib"]))
         money += Decimal(str(result["rates"]["storage_gib_month"])) * gib
         for datastore in pool.datastores:
-            arrays[datastore.uid] = datastore.capacity_gib
-    capacity = sum(arrays.values(), Decimal(0))
+            arrays[datastore.uid] = datastore
+    capacity = storage_capacity(arrays.values())
     return money / capacity if capacity > 0 else None
 
 
-def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
+def _host_findings(
+    pool: Pool, priced: dict, floor: Decimal, hypervisor: str = "vsphere"
+) -> list[Finding]:
     """Iron carrying no load. Its share of the pool is cpu + ram, never storage.
 
     The datastores stay whether the host does or not, so charging a host for them would
-    double-count the arrays the rest of the cluster still mounts.
+    double-count the arrays the rest of the cluster still mounts. A proxmox node with no
+    guest that holds ceph's disks or replica copies has a job, so it isn't one.
     """
     capacity = priced["capacity"]
     weights = priced["weights"]
@@ -1252,7 +1287,7 @@ def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
     hours = Decimal(str(priced["hours_per_month"]))
     out: list[Finding] = []
     for host in pool.hosts:
-        if host.powered_on and host.name in busy:
+        if (host.powered_on and host.name in busy) or host.serves:
             continue
         if host.name in nodes:
             # priced per node: its own card plus its share of the shared part
@@ -1269,12 +1304,20 @@ def _host_findings(pool: Pool, priced: dict, floor: Decimal) -> list[Finding]:
         if monthly < floor:
             continue
         iron = f"{host.cores} cores / {_gib(host.ram_gib)} GiB in {pool.name}"
-        state = (
-            f"is powered on with no vm running on it — {iron}, burning power for nothing"
-            if host.powered_on
-            else f"is switched off but still in the cluster — {iron}, "
-            "still in the capex and still licensed"
-        )
+        if not host.powered_on:
+            state = (
+                f"is switched off but still in the cluster — {iron}, "
+                "still in the capex and still licensed"
+            )
+        elif hypervisor == "proxmox":
+            state = (
+                f"is powered on with no guest running on it — {iron}. before it goes, check "
+                "it isn't there for quorum, shared storage or backups"
+            )
+        else:
+            state = (
+                f"is powered on with no vm running on it — {iron}, burning power for nothing"
+            )
         out.append(
             Finding(
                 kind="zombie-host" if host.powered_on else "powered-off-host",
@@ -1370,7 +1413,7 @@ def _thin_findings(pool: Pool, tuning: FinOpsTuning) -> list[Finding]:
             uid=datastore.uid,
         )
         for datastore in pool.datastores
-        if datastore.overcommit >= limit
+        if datastore.overcommit >= limit and datastore.within is None
     ]
 
 
@@ -1392,11 +1435,33 @@ class _Gap:
     sources: tuple[str, ...] = ()
     listed: Decimal = Decimal(0)  # what gc named file by file
     rows: int = 0
+    kinds: tuple[str, ...] = ()  # of those rows
+    # proxmox volumes no guest uses that a csi driver or somebody made, `Verdict.kept`
+    kept: Decimal = Decimal(0)
+    kept_rows: int = 0
+    kept_names: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()  # datastore names left out, a running vm's layout lags
+    # proxmox: the guests they were left out for, no config of theirs came back
+    unread: tuple[str, ...] = ()
+    # ...and the storages nobody answered for, known as last seen only
+    silent: tuple[str, ...] = ()
+    # guests whose snapshots are on a storage that doesn't say what they hold
+    unsized: tuple[str, ...] = ()
 
     @property
     def unexplained(self) -> Decimal:
-        return self.raw - self.explained - self.listed
+        return self.raw - self.explained - self.kept - self.listed
+
+    @property
+    def kept_credit(self) -> str:
+        if self.kept <= 0:
+            return ""
+        return (
+            f". a further {_gib(self.kept)} GiB is {self.kept_rows} volume(s) no guest uses "
+            "that most likely belong to a kubernetes cluster or another tool "
+            f"({_names(self.kept_names, 2)}) — ask there before touching them, they are not "
+            "counted here"
+        )
 
     @property
     def listed_credit(self) -> str:
@@ -1404,17 +1469,35 @@ class _Gap:
             return ""
         return (
             f". another {_gib(self.listed)} GiB is listed file by file in {self.rows} "
-            "orphaned-vmdk / unregistered-vm / cns-leftover / orphan-volume / stray-volume "
-            "finding(s) and is not counted here"
+            f"{' / '.join(self.kinds)} finding(s) and is not counted here"
         )
 
     @property
     def skipped_note(self) -> str:
         if not self.skipped:
             return ""
+        if self.unread:
+            return (
+                f". {_names(self.skipped)} left out: the config of {_names(self.unread)} "
+                "didn't come back (a node down?), so its disks there would read as nobody's"
+            )
+        if self.silent:
+            return (
+                f". {_names(self.skipped)} left out: nobody answered for "
+                f"{_names(self.silent)} this time, what is on it is as last seen"
+            )
         return (
             f". {_names(self.skipped)} left out: a running vm's layout there is older "
             "than the free-space reading, so its growth would read as nobody's"
+        )
+
+    @property
+    def unsized_note(self) -> str:
+        if not self.unsized:
+            return ""
+        return (
+            f". snapshots of {_names(self.unsized)} may be part of it, their storage "
+            "doesn't say what they hold"
         )
 
     @property
@@ -1437,6 +1520,8 @@ def _unaccounted_gib(
     swept: gc.Sweep | None = None,
     verdict: cns.Verdict | None = None,
     leftovers: volumes.Verdict | None = None,
+    *,
+    hypervisor: str = "vsphere",
 ) -> _Gap | None:
     """Used datastore space minus what every vm claims, once both thresholds are passed.
 
@@ -1463,23 +1548,43 @@ def _unaccounted_gib(
     **A running vm's committed can lag the datastore's free space** by many minutes (seen
     live: 25 GiB grown, `summary.storage` 25 minutes behind), and the difference reads as
     space nobody holds. so the datastores of such a vm are left out of the gap — their
-    used space and every claim on them, see `_lagging` — and the summary says which.
+    used space and every claim on them, see `_lagging` — and the summary says which. the
+    same for the storages of a proxmox guest whose config didn't come back: its node is
+    down, its disks on the shared ones are not nobody's. and for a storage nobody
+    answered for, known as last seen: what is on it wasn't listed this time.
     """
     dead = {ds.uid for ds in site.unmounted_datastores}
-    left_out, vms = _lagging(site, tuning)
+    unread = [vm for vm in site.vms() if vm.incomplete] if hypervisor == "proxmox" else []
+    left_out, vms = _lagging(site, tuning, unread)
     live = [ds for ds in site.datastores if ds.uid not in dead and ds.uid not in left_out]
     skipped = tuple(sorted(ds.name for ds in site.datastores if ds.uid in left_out - dead))
-    if skipped:
+    silent = tuple(sorted(ds.name for ds in site.datastores if ds.stale))
+    if skipped and unread:
+        log.warning(
+            "unaccounted storage: %s left out of the gap, the config of %s didn't come back",
+            _names(skipped),
+            _names(tuple(vm.name for vm in unread)),
+        )
+    elif skipped and silent:
+        log.warning(
+            "unaccounted storage: %s left out of the gap, nobody answered for %s",
+            _names(skipped),
+            _names(silent),
+        )
+    elif skipped:
         log.warning(
             "unaccounted storage: %s left out of the gap, a running vm's layout doesn't "
             "match the disk — wait a few minutes and rerun",
             _names(skipped),
         )
-        if not live:
-            return None
-    used = sum((ds.capacity_gib - ds.free_gib for ds in live), Decimal(0))
-    # a proxmox snapshot's sized space is in no committed, and it is accounted for
-    claimed = sum((vm.committed_gib + vm.snapshot_gib for vm in vms), Decimal(0))
+    if skipped and not live:
+        return None
+    used = sum((ds.capacity_gib - ds.free_gib for ds in live if ds.within is None), Decimal(0))
+    # a proxmox snapshot's space is in no committed. what the node reports show of it is
+    # accounted for, also where it can't be told which snapshot holds it
+    claimed = sum(
+        (vm.committed_gib + max(vm.snapshot_gib, vm.snapshot_seen_gib) for vm in vms), Decimal(0)
+    )
     raw = used - claimed
     owned = [guest for guest in guests if guest.detached_gib > 0]
     explained = min(sum((g.detached_gib for g in owned), Decimal(0)), max(raw, Decimal(0)))
@@ -1494,13 +1599,20 @@ def _unaccounted_gib(
         row for row in leftovers.leftovers
         if row.datastore is not None and row.datastore.uid not in left_out | dead
     ]
+    # a csi driver's volumes no guest holds are in the gap too, and they aren't nobody's
+    others = [] if leftovers is None else [
+        v for v in leftovers.kept if v.datastore not in left_out | dead
+    ]
+    kept = min(
+        sum((v.size_gib for v in others), Decimal(0)), max(raw - explained, Decimal(0))
+    )
     if garbage or cns_rows or pve_rows:
         held = (
             sum((g.size_gib for g in garbage), Decimal(0))
             + sum((row.size_gib for row in cns_rows), Decimal(0))
             + sum((row.size_gib or Decimal(0) for row in pve_rows), Decimal(0))
         )
-        listed = min(held, max(raw - explained, Decimal(0)))
+        listed = min(held, max(raw - explained - kept, Decimal(0)))
     gap = _Gap(
         raw=raw,
         explained=explained,
@@ -1508,7 +1620,16 @@ def _unaccounted_gib(
         sources=tuple(sorted(g.source for g in owned)),
         listed=listed,
         rows=len(garbage) + len(cns_rows) + len(pve_rows),
+        kinds=tuple(sorted(
+            {row.kind for row in (*garbage, *pve_rows)} | ({"cns-leftover"} if cns_rows else set())
+        )),
+        kept=kept,
+        kept_rows=len(others),
+        kept_names=tuple(sorted(v.volid for v in others)),
         skipped=skipped,
+        unread=tuple(vm.name for vm in unread),
+        silent=silent,
+        unsized=tuple(sorted(vm.name for vm in vms if vm.snapshot_unsized)),
     )
     if used <= 0 or gap.unexplained < Decimal(str(tuning.onprem_unaccounted_min_gib)):
         return None
@@ -1517,18 +1638,35 @@ def _unaccounted_gib(
     return gap
 
 
-def _lagging(site: SiteInventory, tuning: FinOpsTuning) -> tuple[set[str], list[Vm]]:
-    """datastores to leave out of the gap, and the vms whose claims still count.
+def _lagging(
+    site: SiteInventory, tuning: FinOpsTuning, unread: Iterable[Vm] = ()
+) -> tuple[set[str], Iterable[Vm]]:
+    """datastores to leave out of the gap, and the vms whose claims still count. `unread`
+    are proxmox guests with no config: their disks may be on any storage their node reaches.
+    one nobody answered for is out too, only its last known numbers are here.
 
     a vm's committed isn't split per datastore, so one that touches a left-out datastore
-    takes all of its datastores out with it, until nothing changes
+    takes all of its datastores out with it, until nothing changes. two ids on one space
+    leave together
     """
-    out = set(gc.stale(site, tuning))
-    vms = site.vms()
+    out = set(gc.stale(site, tuning)) | {ds.uid for ds in site.datastores if ds.stale}
+    lost = {vm.uid for vm in unread}
+    for vm in unread:
+        out |= {
+            ds.uid for ds in site.datastores if volumes.shared(ds) or vm.host in ds.mount_hosts
+        }
+    vms = [vm for vm in site.vms() if vm.uid not in lost]
     if not out:
         return out, vms
     by_name = {ds.name.strip().lower(): ds.uid for ds in site.datastores}
-    spans = {vm.uid: gc.uses(vm, by_name) for vm in vms}
+    space = {ds.uid: ds.within or ds.uid for ds in site.datastores}
+
+    def whole(uids: Iterable[str]) -> set[str]:
+        held = {space.get(uid, uid) for uid in uids}
+        return {*uids, *(uid for uid, first in space.items() if first in held)}
+
+    out = whole(out)
+    spans = {vm.uid: whole(gc.uses(vm, by_name)) for vm in vms}
     grew = True
     while grew:
         grew = False
@@ -1552,9 +1690,11 @@ def _disk_summary(vm: Vm, clones: CloneHistory | None = None) -> str:
         f", {_gib(vm.disk_gib)} GiB promised" if vm.disk_gib > vm.committed_gib else ""
     )
     note = _clone_note(vm, clones) if vm.template else None
+    guess = vm.guessed_gib > 0
     return (
-        f"{vm.name} is {what}, still occupying {_gib(vm.committed_gib)} GiB"
-        f"{promised}. its ram is back in the pool, its disk is not"
+        f"{vm.name} is {what}, still occupying {'up to ' if guess else ''}"
+        f"{_gib(vm.committed_gib)} GiB{promised}. its ram is back in the pool, its disk is not"
+        + (". pve doesn't say how full all of it is, so it may give back less" if guess else "")
         + (f". {note}" if note else "")
     )
 

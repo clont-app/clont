@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from clont.agent.bootstrap import build_agent
+from clont.agent.bootstrap import _onprem_providers, build_agent
 from clont.core.config import AWSConfig, Config, CURConfig, MembersConfig
+from clont.core.errors import AuthError
+from clont.finops.onprem.config import OnPremSite
 from clont.providers.k8s.config import KubernetesCluster
 from clont.providers.aws import organizations
 from clont.providers.aws.organizations import OrgAccount
@@ -44,7 +46,7 @@ def test_all_bad_accounts_raise(monkeypatch):
 
     monkeypatch.setattr(_AUTH, fake_auth)
 
-    with pytest.raises(RuntimeError, match="no configured accounts"):
+    with pytest.raises(AuthError, match="no configured accounts"):
         build_agent(_config("prod", "staging"))
 
 
@@ -168,6 +170,55 @@ def test_an_unreachable_cluster_is_isolated(monkeypatch, caplog):
         agent = build_agent(config)
     assert [p.alias for p in agent._providers] == ["prod"]
     assert "skipping kubernetes cluster lab" in caplog.text
+
+
+def _pve_site(**backup) -> OnPremSite:
+    more = {"endpoint": "pbs.lab", "username": "clont@pbs!ro", "password": "x",
+            "rate_card": {"hardware_amortization": 10}} | backup
+    return OnPremSite(
+        inventory={"kind": "proxmox", "endpoint": "pve", "username": "clont@pve!ro",
+                   "password": "x"},
+        rate_card={"hardware_amortization": 100},
+        backup=more,
+    )
+
+
+def test_a_cluster_that_is_down_is_known_to_its_site(monkeypatch):
+    # which of the site's disks are its volumes nobody can say then, so the site judges none
+    monkeypatch.setattr("clont.providers.onprem.provider.OnPremProvider.authenticate",
+                        lambda self: None)
+    monkeypatch.setattr(
+        "clont.finops.k8s.source.KubernetesSource._read_cluster",
+        lambda self: (_ for _ in ()).throw(RuntimeError("connection refused")),
+    )
+    agent = build_agent(Config(onprem={"lab": _pve_site()},
+                               kubernetes={"prod": KubernetesCluster(priced_by="lab")}))
+    [site] = agent._providers
+    assert site.guest_storage() == [] and site.guests_unread == ("prod",)
+
+
+@pytest.mark.parametrize(("theirs", "elsewhere"), [
+    ({"namespaces": ["lab-b"]}, (("", "lab-b", True),)),
+    ({"namespaces": ["lab-b"], "datastores": ["main"]}, (("main", "lab-b", True),)),
+    ({"namespaces": ["lab-b"], "endpoint": "PBS.lab"}, (("", "lab-b", True),)),
+    # another server, or the same with nothing named
+    ({"namespaces": ["lab-b"], "endpoint": "pbs-2.lab"}, ()),
+    ({"namespaces": ["lab-b"], "port": 8008}, ()),
+    ({}, ()),
+    # its groups all the same, their money stays with the site that has the card
+    ({"namespaces": ["lab-b"], "rate_card": None}, (("", "lab-b", False),)),
+])
+def test_a_site_knows_the_namespaces_others_name_on_its_backup_server(
+    monkeypatch, theirs, elsewhere
+):
+    def fake_auth(self):
+        # one that is down keeps its namespaces, they are off the config
+        if self.alias == "b":
+            raise RuntimeError("no route to host")
+
+    monkeypatch.setattr("clont.providers.onprem.provider.OnPremProvider.authenticate", fake_auth)
+    [ours] = _onprem_providers({"a": _pve_site(), "b": _pve_site(**theirs)})
+    assert ours.backup_elsewhere == elsewhere
 
 
 # --- cur discovery

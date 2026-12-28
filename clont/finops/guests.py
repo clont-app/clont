@@ -37,6 +37,9 @@ class GuestStorage:
     # called nobody's. none: the pv list wasn't read, and then no verdict against it
     handles: frozenset[str] | None = None
     pv_names: frozenset[str] = frozenset()  # every pv name, a loose second match
+    # `local-lvm:vm-9999-pvc-…`, the proxmox volumes its pvs name, so the leftover pass
+    # never calls a cluster's disk nobody's
+    pve_volumes: frozenset[str] = frozenset()
 
     def line(self) -> str:
         """One line for the log: what was reconciled, and what was left out of it."""

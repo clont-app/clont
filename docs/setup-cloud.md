@@ -261,7 +261,7 @@ CLONT_CONFIG=./clont.yaml clont run --once --summary -
 one cycle, a summary to the screen, then it exits. you should see something like:
 
 ```
-clont scan summary (2026-11-09T10:21:04+00:00, clont 0.7.0)
+clont scan summary (2026-11-09T10:21:04+00:00, clont 0.7.1)
 accounts:   prod
 duration:   38.2s
 
@@ -327,18 +327,17 @@ pick one.
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.7.0
+  ghcr.io/clont-app/clont:0.7.1
 docker logs -f clont
 ```
 
-**kubernetes, with helm** — the chart is not published to a registry yet, so
-install it from a checkout:
+**kubernetes, with helm** — copy
+[values-cloud.yaml](../charts/clont/examples/values-cloud.yaml), set the aliases,
+role arns, cur and regions, install:
 
 ```sh
-git clone https://github.com/clont-app/clont && cd clont
-cp charts/clont/examples/values-cloud.yaml my-values.yaml
-# edit my-values.yaml: aliases, role arns, cur, regions
-helm install clont ./charts/clont -n clont --create-namespace -f my-values.yaml
+helm install clont oci://ghcr.io/clont-app/charts/clont -n clont --create-namespace \
+  -f values-cloud.yaml
 helm test clont -n clont        # checks the config the pod mounted, no api calls
 kubectl -n clont logs deploy/clont -f
 ```

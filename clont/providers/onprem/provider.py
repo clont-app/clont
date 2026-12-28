@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -48,7 +49,7 @@ from clont.core.models import Cloud
 from clont.finops.guests import GuestStorage
 from clont.finops.onprem.config import BackupConfig, InventoryConfig, OnPremSite
 from clont.providers.onprem.history import Rebuilt
-from clont.providers.onprem.inventory import SiteInventory
+from clont.providers.onprem.inventory import Datastore, Host, SiteInventory, Vm
 from clont.providers.onprem.pbs import BackupSite, PbsReader
 from clont.providers.onprem.pdm import ROLE as PDM_ROLE
 from clont.providers.onprem.pdm import PdmRemote
@@ -64,6 +65,8 @@ PASS_TTL_SECONDS = 300
 REPORT_MAX_AGE_SECONDS = 6 * 3600
 # backups land once or twice a day, a pbs read this old is still the picture
 BACKUP_MAX_AGE_SECONDS = 6 * 3600
+# past days don't change once they are over, the traffic of today does
+HISTORY_MAX_AGE_SECONDS = 6 * 3600
 INVENTORY = "inventory"
 
 Session = VsphereInventory | ProxmoxInventory
@@ -127,9 +130,21 @@ class OnPremProvider:
         self.volume_seen: dict[str, datetime] = {}
         # proxmox node -> (monotonic time, report), what the passes share
         self._reports: dict[str, tuple[float, str]] = {}
-        # past days off the rrd: a day once put back doesn't change, so once a day
-        self._history: tuple[date, tuple[date, ...], Rebuilt] | None = None
+        # proxmox node, guest or a node's own storage -> what it was when it last answered,
+        # for a node that is down
+        self._seen: dict[str, Host | Vm | Datastore] = {}
+        # who pays for a shared disk and what a linked clone is made from, kept for a guest
+        # that isn't read this time
+        self._shares: dict[str, dict[str, Any]] = {}
+        # past days off the rrd: when they were read, and for which days
+        self._history: (
+            tuple[float, date, tuple[date, ...], tuple[str, ...], Rebuilt] | None
+        ) = None
         self._guests: list[tuple[str, Callable[[], GuestStorage]]] = []
+        # the ones that didn't answer when last asked
+        self.guests_unread: tuple[str, ...] = ()
+        # (store, namespace, has a card) on our backup server another site says is its own
+        self.backup_elsewhere: tuple[tuple[str, str, bool], ...] = ()
         # the other sites clont reads, a vcenter sharing an array with this one
         self._peers: list[tuple[str, Callable[[], SiteInventory]]] = []
         # Datastore.Browse, checked once per run: datastores never to browse again, and
@@ -224,6 +239,15 @@ class OnPremProvider:
         except Exception as exc:  # noqa: BLE001 - a backup server down is not the site down
             log.warning("%s: backup server %s not read: %s", self.alias, config.endpoint, exc)
             return self._backups[1] if self._backups is not None else None
+        stores = {store.name: store for store in found.stores}
+        if self._backups is not None:
+            # one it couldn't list, as it was when it could: the others don't pay its share
+            stores |= {s.name: s for s in self._backups[1].stores if s.name in found.blind}
+        found = replace(
+            found,
+            stores=tuple(store for _, store in sorted(stores.items())),
+            elsewhere=self.backup_elsewhere,
+        )
         self._backups = (self._clock(), found)
         return found
 
@@ -263,20 +287,26 @@ class OnPremProvider:
             return None
         today = datetime.now(UTC).date()
         wanted = tuple(sorted(days))
-        if self._history is not None and self._history[:2] == (today, wanted):
-            return self._history[2]
         site = self.inventory()
+        last = None
+        if self._history is not None:
+            when, *asked, built = self._history
+            # past days take today's storages, so they are read again once a missing one is back
+            if asked == [today, wanted, site.unread]:
+                last = built
+                if self._clock() - when < HISTORY_MAX_AGE_SECONDS:
+                    return built
         try:
             with self._session() as session:
                 built = session.history(site, list(wanted))
         except Exception as exc:  # noqa: BLE001 - the past is extra, the pass still bills
             log.warning("%s: past days not read off the rrd: %s", self.alias, exc)
-            return None
+            return last
         if not backfill:
             built = Rebuilt(traffic=built.traffic)
         if not meter:
             built.traffic = {}
-        self._history = (today, wanted, built)
+        self._history = (self._clock(), today, wanted, site.unread, built)
         return built
 
     def peer_inventory(self) -> SiteInventory:
@@ -346,11 +376,14 @@ class OnPremProvider:
         it was before, which is the number clont reported for months.
         """
         out: list[GuestStorage] = []
+        unread = []
         for name, reader in self._guests:
             try:
                 out.append(reader())
             except Exception as exc:  # noqa: BLE001 - one guest is not the site
                 log.warning("%s: guest %s not reconciled: %s", self.alias, name, exc)
+                unread.append(name)
+        self.guests_unread = tuple(unread)
         return out
 
     def attach_peer(self, alias: str, reader: Callable[[], SiteInventory]) -> None:
@@ -435,6 +468,8 @@ class OnPremProvider:
                 tag_keys=self._config.tag_keys,
                 reports=self._reports,
                 report_max_age=REPORT_MAX_AGE_SECONDS,
+                seen=self._seen,
+                shares=self._shares,
                 **extra,
             )
         if self._config.kind != "vsphere":

@@ -9,6 +9,7 @@ parameter, and no path for what it doesn't pass through. a pass through it must 
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -480,3 +481,18 @@ def test_a_pdm_that_does_not_answer_is_a_site_down(monkeypatch, caplog):
 
 def test_the_provider_module_reads_pdm_with_the_pdm_reader():
     assert onprem_provider.PdmRemote is PdmRemote
+
+
+def test_a_volume_group_keeps_its_size_through_pdm(data):
+    # pdm passes no storage config on, so which group the thin pools are in isn't known
+    more = copy.deepcopy(data)
+    row = {"storage": "san", "type": "lvm", "content": "images", "shared": 1, "active": 1,
+           "enabled": 1, "total": 20000 * 1024**3, "used": 9000 * 1024**3,
+           "avail": 11000 * 1024**3}
+    for path in [p for p in more if re.fullmatch(r"/nodes/[^/]+/storage", p)]:
+        more[path].append(dict(row))
+        more[f"{path}/san/content"] = []
+    more["/storage"].append({"storage": "san", "type": "lvm", "vgname": "vg-san", "shared": 1})
+    for session in (_direct(more), _via(more)):
+        san = next(ds for ds in session.site().datastores if ds.uid == "storage/san")
+        assert (san.capacity_gib, san.free_gib) == (20000, 11000)

@@ -176,7 +176,6 @@ class Agent:
             CapacityForecastDetector(disk_full_forecast_days),
         ]
 
-
     @property
     def providers(self) -> list[Provider]:
         return list(self._providers)

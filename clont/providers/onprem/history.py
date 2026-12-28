@@ -95,8 +95,10 @@ def rebuild(
         unread=sorted(vm.name for vm in site.vms() if guests.get(vm.uid) is None),
         traffic=traffic(guests, days, now),
     )
+    first = min((s.first for s in nodes.values() if s is not None and s.first), default=None)
     for day in sorted(days):
-        if not any(s is not None and day in s.days for s in nodes.values()):
+        # a day every node was off is a day all the same: the iron was there and costs
+        if first is None or day < first:
             out.unreached.append(day)
             continue
         pools = tuple(p for p in (_pool(p, nodes, guests, day) for p in site.pools) if p)
@@ -147,12 +149,14 @@ def _vm(vm: Vm, slots: Slots | None, day: date, length: int = 0) -> Vm | None:
     rows = slots.days.get(day)
     if not rows:
         # it was there before and the rrd has nothing that day: its node was down
-        return replace(vm, powered_on=False)
+        return replace(vm, powered_on=False, node_down=True)
     ran = sum(1 for r in rows if r.get("cpu") is not None)
     last = rows[-1]
     changes: dict[str, object] = {
         # the state most of the day was in, a guest up for an hour was not up that day
         "powered_on": not vm.template and 2 * ran >= max(len(rows), length),
+        # its node may be down now, that day it was up
+        "node_down": False,
     }
     ram = last.get("maxmem")
     if isinstance(ram, int | float) and ram > 0:

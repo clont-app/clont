@@ -41,8 +41,11 @@ def check(
             f"[{', '.join(c.channels.destinations)}], "
             f"{len(c.channels.routing.routes)} route(s))"
         )
+    iron = f"; {len(c.onprem)} on-prem site(s) [{', '.join(c.onprem)}]" if c.onprem else ""
+    if c.kubernetes:
+        iron += f"; {len(c.kubernetes)} cluster(s) [{', '.join(c.kubernetes)}]"
     typer.echo(
-        f"OK: {len(c.aws)} AWS account(s) [{accounts}]; "
+        f"OK: {len(c.aws)} AWS account(s) [{accounts}]{iron}; "
         f"channels: log{''.join('+' + n for n in enabled)}{routed}; "
         f"interval={c.interval_seconds}s; log_level={c.log_level}"
     )

@@ -59,6 +59,9 @@ HOSTNAME_LABEL = "kubernetes.io/hostname"
 
 # csi drivers whose volumes are a file on a datastore the hypervisor also mounts
 DATASTORE_DRIVERS = frozenset({"csi.vsphere.vmware.com"})
+# its volumes sit on a proxmox storage, as `vm-9999-pvc-…`. not placed on one yet, so
+# `unknown` like any other driver
+PROXMOX_DRIVER = "csi.proxmox.sinextra.dev"
 # ...and the ones that cut a volume out of the node's own disk, so it is already in the
 # node vm's committed space and must not be subtracted from anything
 IN_NODE_DRIVERS = frozenset(

@@ -179,6 +179,21 @@ def test_a_day_no_node_reaches_is_unreached_not_guessed():
     assert built.unreached == [D1]
 
 
+def test_a_day_every_node_was_off_still_costs():
+    guest = vm("qemu/100")
+    built = rebuild(
+        site(guest),
+        {n: Slots.of(node_rows(D1, D3)) for n in ("pve-1", "pve-2")},
+        {"qemu/100": Slots.of(guest_rows(D1, 48) + guest_rows(D3, 48))},
+        [D1, D2, D3],
+    )
+    # the iron was there and paid for, its guests were down and kept their disks
+    assert (sorted(built.days), built.unreached) == ([D1, D2, D3], [])
+    assert [h.powered_on for p in built.days[D2].pools for h in p.hosts] == [False, False]
+    off = one(built, D2)["qemu/100"]
+    assert (off.powered_on, off.node_down, off.committed_gib) == (False, True, Decimal(32))
+
+
 def test_a_guest_seen_before_with_no_slots_that_day_was_off():
     nodes = {"pve-1": Slots.of(node_rows(D1, D2, D3))}
     rows = guest_rows(D1, 48) + guest_rows(D3, 48)

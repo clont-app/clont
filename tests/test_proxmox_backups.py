@@ -10,8 +10,11 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.parse
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -183,6 +186,66 @@ def test_a_store_it_cannot_read_is_blind_not_fatal():
     assert site.blind == ("offsite",)
 
 
+def test_a_store_it_cannot_list_keeps_its_size():
+    # in maintenance: left out, the others would be billed for its part of the card
+    data = pbs_api()
+    del data["/admin/datastore/main/snapshots"]
+    pbs, _ = reader(data)
+    with pbs:
+        site = pbs.read()
+    assert [(s.name, s.total_gib, s.groups) for s in site.stores] == [
+        ("main", 1000, ()), ("offsite", 500, ()),
+    ]
+    assert site.blind == ("main",)
+
+
+@pytest.mark.parametrize("error", [
+    TimeoutError("timed out"), urllib.error.URLError("no route to host"), ValueError("html"),
+])
+def test_a_list_that_never_comes_is_one_blind_store(error):
+    pbs, fake = reader()
+
+    def slow(request):
+        if request.full_url.endswith("/offsite/snapshots"):
+            raise error
+        return fake(request)
+
+    pbs._fetch = slow
+    with pbs:
+        site = pbs.read()
+    assert [s.name for s in site.stores] == ["main", "offsite"] and site.blind == ("offsite",)
+    assert site.stores[0].groups
+
+
+def test_a_namespace_list_refused_is_said(caplog):
+    # what sits in the other namespaces is then in nobody's share
+    data = pbs_api()
+    del data["/admin/datastore/main/namespace"]
+    pbs, _ = reader(data)
+    with caplog.at_level("WARNING"), pbs:
+        pbs.read()
+    assert "main" in caplog.text and "root namespace" in caplog.text
+
+
+@pytest.mark.parametrize("error", [
+    TimeoutError("timed out"), ValueError("html"),
+    urllib.error.HTTPError("https://pbs.lab", 500, "internal error", {}, None),
+])
+def test_a_namespace_list_that_never_comes_is_a_blind_store(error):
+    # read as the root namespace alone, the others' share would move onto its guests
+    pbs, fake = reader()
+
+    def slow(request):
+        if request.full_url.endswith("/main/namespace"):
+            raise error
+        return fake(request)
+
+    pbs._fetch = slow
+    with pbs:
+        site = pbs.read()
+    assert site.blind == ("main",) and site.stores[0].total_gib > 0
+
+
 def test_no_usage_or_namespace_list_still_reads():
     data = pbs_api()
     del data["/status/datastore-usage"]
@@ -299,6 +362,27 @@ def test_only_the_sites_namespaces_are_judged():
     assert [g.group.id for g in judge(site, namespaces=["mine"])] == ["151"]
 
 
+def test_a_namespace_another_site_named_is_its_own():
+    theirs = group("vm", "150", snap(30, 5), ns="lab-b")
+    ours = group("vm", "151", snap(30, 5))
+    site = BackupSite("pbs", (store(theirs, ours),))
+    assert [g.group.id for g in judge(site)] == ["150", "151"]
+    # "" is every store
+    for elsewhere in ((("main", "lab-b", True),), (("", "lab-b", False),)):
+        shared = replace(site, elsewhere=elsewhere)
+        assert [g.group.id for g in judge(shared)] == ["151"]
+        assert set(backups.guest_backups(shared, [])) == {"qemu/151"}
+        # named here too, it is ours
+        assert [g.group.id for g in judge(shared, namespaces=["lab-b"])] == ["150"]
+    other_store = replace(site, elsewhere=(("offsite", "lab-b", True),))
+    assert len(judge(other_store)) == 2
+
+
+def test_a_store_that_can_t_be_listed_now_judges_nobody():
+    site = BackupSite("pbs", (store(group("vm", "150", snap(30, 5))),), blind=("main",))
+    assert judge(site) == []
+
+
 def test_the_finding_never_says_delete_and_is_approximate():
     g = group("vm", "150", snap(30, 50, "app-old"), snap(37, 50, "app-old", protected=True))
     found = orphan_backup_finding(backups.Gone(g, None, 30), Decimal("7.5"), "lab", True)
@@ -333,6 +417,14 @@ def test_exactly_one_secret():
         backup(password="x")
     with pytest.raises(ValidationError, match="exactly one"):
         backup(password_env=None)
+
+
+def test_an_empty_password_is_none(monkeypatch):
+    # `password: ${PBS_TOKEN}` with the variable unset. it said nothing until pbs said 401
+    with pytest.raises(ValidationError, match="exactly one"):
+        backup(password="", password_env=None)
+    monkeypatch.setenv("PBS_TOKEN", SECRET)
+    assert backup(password="").secret() == SECRET
 
 
 def test_the_secret_comes_from_the_env(monkeypatch):
@@ -440,6 +532,28 @@ def test_a_namespace_site_leaves_the_free_space_to_the_box_owner(pve):
     assert not [r for r in records if r.dimensions.get("pool_kind") == "backup"]
 
 
+def test_a_namespace_of_a_site_with_no_card_is_billed_here_on_nobody(pve, monkeypatch):
+    # their cluster has a guest 100 too
+    kept = pve.backups()
+    store = next(s for s in kept.stores if any(g.guest_uid == "qemu/100" for g in s.groups))
+    theirs = replace(next(g for g in store.groups if g.guest_uid == "qemu/100"), ns="lab-b")
+    grown = replace(store, groups=[*store.groups, theirs])
+    stores = type(kept.stores)(grown if s is store else s for s in kept.stores)
+
+    def lines(card):
+        site = replace(kept, stores=stores, elsewhere=(("", "lab-b", card),))
+        monkeypatch.setattr(pve, "backups", lambda: site)
+        records = OnPremCostCollector(pve).collect(window())
+        return [r for r in records if r.dimensions.get("backup_ns") == "lab-b"], records
+
+    assert lines(card=True)[0] == []
+    billed, records = lines(card=False)
+    assert billed and all(r.dimensions["guest"] == "not-here" for r in billed)
+    # one line a day, its own
+    web = [r for r in records if r.service == "backup" and r.resource.resource_id == "web-01"]
+    assert len(web) == 4
+
+
 def test_the_waste_pass_names_the_gone_guests_backups(pve):
     recs = OnPremWasteCollector(pve, FinOpsTuning()).recommendations(
         Period(start=date(2026, 12, 1), end=date(2026, 12, 2))
@@ -476,6 +590,36 @@ def test_the_last_read_stands_in_when_the_pbs_fails(pve, monkeypatch):
 
     monkeypatch.setattr(pve, "_pbs_reader", broken)
     assert pve.backups() is first
+
+
+def half_blind(pve, monkeypatch, groups):
+    """the pbs again a day later, its first store in maintenance"""
+    whole = pve.backups()
+    clock = [0.0]
+    pve._clock = lambda: clock[0]
+    pve._backups = (0.0, whole)
+    clock[0] = 86400
+    first, *rest = whole.stores
+    now = replace(whole, stores=(replace(first, groups=groups), *rest), blind=(first.name,))
+    monkeypatch.setattr(pve, "_pbs_reader", lambda config: nullcontext(
+        SimpleNamespace(read=lambda: now)))
+    return whole, first
+
+
+def test_a_store_in_maintenance_stays_as_it_was_last_read(pve, monkeypatch):
+    whole, first = half_blind(pve, monkeypatch, ())
+    later = pve.backups()
+    assert later.stores == whole.stores and later.blind == (first.name,)
+
+
+def test_a_store_never_listed_is_said_on_its_line(pve, monkeypatch):
+    half_blind(pve, monkeypatch, ())
+    pve._backups = None
+    records = OnPremCostCollector(pve).collect(window())
+    [line] = [r for r in records if r.dimensions.get("pool_kind") == "backup"
+              and r.period.end == window().end]
+    # all of the card on the free space line, no guest to split it over
+    assert line.service == "headroom" and line.dimensions["listed"] == "no"
 
 
 def _orphans(pve):

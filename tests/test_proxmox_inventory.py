@@ -201,6 +201,7 @@ class FakeApi:
     def __init__(self, data=None, *, deny=()):
         self.data = api() if data is None else data
         self.deny = set(deny)
+        self.down = {"pve-3"}
         self.requests = []
 
     def __call__(self, session, request):
@@ -218,7 +219,8 @@ class FakeApi:
         )
         if path in self.deny:
             raise urllib.error.HTTPError(request.full_url, 403, "Permission check failed", {}, None)
-        if path.startswith("/nodes/pve-3/"):
+        # any node answers for a dead one's rrd, the rest is asked of the node itself
+        if path.split("/")[2:3] in [[n] for n in self.down] and not path.endswith("/rrddata"):
             raise urllib.error.HTTPError(
                 request.full_url, 595, "No route to host", {}, io.BytesIO(b"")
             )
@@ -308,8 +310,10 @@ def test_running_stopped_template_and_lxc(fake):
         "web-01", "pve-1", True, 2, Decimal(4)
     )
     assert web.datastores == ("storage/pve-1/local-lvm",)
-    # the cdrom iso is not a disk
-    assert web.disk_gib == web.committed_gib == Decimal(32)
+    # the cdrom iso is not a disk. nobody says how full the thin one is, so it counts as
+    # what its storage has in use at most
+    assert web.disk_gib == Decimal(32)
+    assert web.committed_gib == web.guessed_gib == Decimal(20)
     assert web.bios_uuid == "4b0c3a8e-1111-4222-8333-444455556666"
 
     assert not db.powered_on and not db.template

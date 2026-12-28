@@ -45,7 +45,13 @@ from decimal import Decimal
 from clont.core.logging import get_logger
 from clont.finops.guests import GuestStorage
 from clont.providers.k8s.pods import Pod
-from clont.providers.k8s.pvs import DATASTORE_DRIVERS, IN_NODE, UNKNOWN, Volume
+from clont.providers.k8s.pvs import (
+    DATASTORE_DRIVERS,
+    IN_NODE,
+    PROXMOX_DRIVER,
+    UNKNOWN,
+    Volume,
+)
 from clont.providers.k8s.volumes import Claim
 from clont.providers.onprem.inventory import Datastore, SiteInventory
 
@@ -157,6 +163,7 @@ def place(
         paths=tuple(paths),
         handles=_handles(volumes) if read else None,
         pv_names=frozenset(v.name for v in volumes if v.name),
+        pve_volumes=_pve_volumes(volumes),
     )
     log.debug("%s", storage.line())
     missing = wanted - set(by_claim)
@@ -174,6 +181,13 @@ def place(
 def _handles(volumes: list[Volume]) -> frozenset[str]:
     """vsphere csi volume handles, i.e. cns volume ids, whatever the pv's phase."""
     return frozenset(v.handle for v in volumes if v.driver in DATASTORE_DRIVERS and v.handle)
+
+
+def _pve_volumes(volumes: list[Volume]) -> frozenset[str]:
+    """`storage:disk` of every proxmox csi volume. the handle is `region/zone/storage/disk`,
+    region and zone are the driver's own words for a cluster and a node, so they're left out"""
+    parts = [v.handle.split("/", 3) for v in volumes if v.driver == PROXMOX_DRIVER]
+    return frozenset(f"{p[2]}:{p[3].rsplit('/', 1)[-1]}" for p in parts if len(p) == 4)
 
 
 def _bucket(volume: Volume) -> str:

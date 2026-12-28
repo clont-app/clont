@@ -9,7 +9,9 @@ from pathlib import Path
 import typer
 
 from clont.agent.bootstrap import build_agent
+from clont.agent.runner import Agent
 from clont.core import config as cfg
+from clont.core.errors import ClontError
 from clont.core.logging import configure, resolve_level, set_level
 from clont.reporting.summary import SummaryFormat, render, summarize
 
@@ -63,6 +65,22 @@ def _accounts(settings: cfg.Config, live: set[str] | None = None) -> list[str]:
     return [*aws, *onprem]
 
 
+def _agent() -> tuple[cfg.Config, Agent]:
+    """the config and the agent it makes, or one line on why there is none"""
+    try:
+        settings = cfg.load()
+    except Exception as exc:  # noqa: BLE001 - the same words `config check` has for it
+        typer.echo(f"config invalid: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    set_level(resolve_level(settings.log_level))
+    try:
+        return settings, build_agent(settings)
+    except ClontError as exc:
+        # which account or site it was is in the log above
+        typer.echo(f"can't start: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
 def _write(output: str, text: str) -> None:
     """Write to `output` ('-' is stdout), atomically so a failure mid-write
     never leaves a half-written summary behind."""
@@ -111,9 +129,7 @@ def run(
     if config:
         os.environ["CLONT_CONFIG"] = config
     cfg.ensure()                      # write a default config on first run
-    settings = cfg.load()
-    set_level(resolve_level(settings.log_level))
-    agent = build_agent(settings)
+    settings, agent = _agent()
 
     if summary:
         summary_format = _resolve_format(fmt, summary)   # validate before collecting

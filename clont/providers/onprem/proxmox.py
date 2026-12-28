@@ -17,6 +17,7 @@ and qcow2 don't say, and the waste pass names them instead of guessing.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import re
@@ -26,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -49,6 +51,7 @@ from clont.providers.onprem.inventory import (
 )
 from clont.providers.onprem.history import Rebuilt, Slots, rebuild
 from clont.providers.onprem.metrics import CPU_PCT, RAM_PCT, Samples, usage_rows
+from clont.providers.onprem.wire import fetch_json, tls_context
 
 log = get_logger("clont.providers.onprem.proxmox")
 
@@ -56,14 +59,20 @@ DEFAULT_PORT = 8006
 TIMEOUT_SECONDS = 30
 # the built-in read-only role, what preflight asks for
 ROLE = "PVEAuditor"
-# a storage that can't hold a guest disk (iso, backup only) is not vm capacity
-GUEST_CONTENT = frozenset({"images", "rootdir"})
+# a storage that can't hold a guest volume (iso, backup only) is not vm capacity. pve 9.2
+# can narrow `images` and `rootdir` down to the other three
+GUEST_CONTENT = frozenset({"images", "rootdir", "vm-vol", "vm-state", "ct-vol"})
 QEMU_DISK = re.compile(r"^(ide|sata|scsi|virtio|efidisk|tpmstate|unused)\d+$")
 LXC_DISK = re.compile(r"^(rootfs|mp\d+|unused\d+)$")
 _SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([KMGT]?)\s*$", re.IGNORECASE)
 _UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 # how pve names a guest volume: `vm-101-disk-0`, `base-9000-disk-1`, `subvol-200-disk-0`
 _GUEST_NAME = re.compile(r"^(vm|base|subvol|basevol)-(\d+)-\S+$")
+# ...and what comes after the vmid when pve picked the name. its storages refuse any other
+# start, so a csi driver has to name its volumes `vm-9999-pvc-…` too
+_PVE_NAME = re.compile(r"^(vm|base|subvol|basevol)-\d+-(disk-\d|cloudinit|state-|fleece-\d)")
+# lvm with `snapshot-as-volume-chain`: the volume a snapshot of `vm-100-disk-0.qcow2` keeps
+_CHAIN_NAME = re.compile(r"^snap_(vm|base)-\d+-\S+\.qcow2$")
 # storages whose every guest volume the node report lists, Sys.Audit is enough
 REPORT_TYPES = frozenset({"lvmthin", "lvm", "zfspool"})
 REPORT_SECTIONS = ("lvs", "zfs list")
@@ -78,6 +87,14 @@ HUNDREDTHS = 10000
 RUNNING = "running"
 # the longest series with a slot a day or finer on both rrd formats
 _MONTH = {"timeframe": "month", "cf": "AVERAGE"}
+# reads in a row a node leaves unanswered before the pass stops asking it. each one may
+# take the whole timeout, and one dead nfs mount hangs a node's storage list alone
+SILENT_AFTER = 3
+_RRD = "the rrd"
+# what pve's proxy says of a node that doesn't answer it
+_NO_ANSWER = frozenset({504, 595, 596, 599})
+# a guest volume anywhere in a line: `/dev/pve/vm-101-disk-0`, `-drive file=/tank/subvol-…`
+_NAME_IN_PATH = re.compile(r"(?:vm|base|subvol|basevol)-\d+-[^\s,:/\"']+")
 
 
 class NoPermission(Exception):  # noqa: N818 - preflight matches vsphere's fault name
@@ -86,6 +103,10 @@ class NoPermission(Exception):  # noqa: N818 - preflight matches vsphere's fault
 
 class ProxmoxError(Exception):
     """any other api failure"""
+
+
+class NoAnswer(ProxmoxError):
+    """the api is there, the node behind it doesn't answer"""
 
 
 class ProxmoxInventory:
@@ -103,6 +124,8 @@ class ProxmoxInventory:
         tag_keys: tuple[str, ...] | list[str] = DEFAULT_TAG_KEYS,
         reports: dict[str, tuple[float, str]] | None = None,
         report_max_age: float = 0.0,
+        seen: dict[str, Host | Vm | Datastore] | None = None,
+        shares: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         if not endpoint:
             raise ConfigError("proxmox endpoint is empty")
@@ -110,6 +133,23 @@ class ProxmoxInventory:
         self._reports = {} if reports is None else reports
         self._report_max_age = report_max_age
         self._read: dict[str, str | None] = {}
+        # node name, guest uid or a node's own storage -> what it was when it last answered,
+        # kept the same way. five minutes after a node went down the cluster forgot them all
+        self._seen = {} if seen is None else seen
+        self._down: set[str] = set()
+        # online nodes whose storage list didn't come back, and storages that are enabled
+        # and not active on any node
+        self._mute: set[str] = set()
+        self._away: set[str] = set()
+        # `node pve-2` -> reads in a row it left unanswered
+        self._silent: dict[str, int] = {}
+        # who was silent, answered a plain read and got a second chance this pass
+        self._spared: set[str] = set()
+        # storage id -> the other ids on the same pool, group or export
+        self._twins: dict[str, tuple[str, ...]] = {}
+        # storage id -> its row in the storage config
+        self._defined: dict[str, dict] = {}
+        self._shares = {} if shares is None else shares
         self._tag_keys = tuple(tag_keys)
         self.endpoint = endpoint
         self.port = port
@@ -182,6 +222,8 @@ class ProxmoxInventory:
         online = {
             _text(r.get("node")) for r in nodes if _text(r.get("status")) == "online"
         }
+        self._down = {_text(r.get("node")) for r in nodes} - online
+        self._mute, self._away, self._silent, self._spared = set(), set(), {}, set()
         hosts = [h for h in (self._host(r, online) for r in nodes) if h is not None]
         # what each storage is: the report's vg / pool, and where it lives for a peer
         defined = self._soft("/storage")
@@ -190,36 +232,55 @@ class ProxmoxInventory:
             if isinstance(defined, list)
             else None
         )
+        self._defined = config or {}
+        self._twins = _twin_ids(self._defined)
         datastores, volumes, listing = self._storages(sorted(online), config or {})
+        # a down node's own storages are still in the card, and its guests' disks on them
+        datastores = _one_space(datastores | self._last_seen(datastores, config), config or {})
         # what each thin or zfs volume holds, off the node report. a waste pass reads it
         # fresh, a pass that only bills takes one a few hours old
         held, snapped = self._occupancy(datastores, config, fresh=browse)
         replicas = self._replicas()
-        guests = _rows(self.get("/cluster/resources", type="vm"))
-        configs: dict[str, dict | None] = {}
-        vms = [
-            self._vm(r, online, datastores, volumes, configs, held, replicas or {})
-            for r in guests
+        guests = [
+            r for r in _rows(self.get("/cluster/resources", type="vm"))
             if r.get("vmid") is not None
+        ]
+        configs = {_guest_uid(r): self._config(r, online) for r in guests}
+        payers = self._payers(guests, configs, datastores)
+        clones = self._linked_clones(configs)
+        vms = [
+            replace(vm, linked_clones=clones.get(vm.uid.split("/", 1)[1], 0))
+            for vm in (
+                self._vm(r, online, datastores, volumes, configs, held, replicas or {}, payers)
+                for r in guests
+            )
         ]
         vms.sort(key=lambda vm: vm.uid)
         datastores = self._promised(datastores, vms, configs, held, replicas or {})
         datastores = self._ceph(datastores, config, sorted(online))
+        self._seen.update({uid: ds for uid, ds in datastores.items() if not ds.stale})
         guest_volumes = None
+        taken: dict[str, dict[str, dict]] = {}
+        by_key: dict[str, Volume] = {}
         if browse:
             found, whole, why = self._listing(datastores, listing, config)
-            taken: dict[str, dict[str, dict]] = {}
             guest_volumes = self._guest_volumes(
                 vms, configs, datastores, (found, whole, why), online, replicas, taken
             )
             by_key = {v.key: v for v in found}
-            vms = [
+        nobodys = _unnamed(guest_volumes) if guest_volumes is not None else frozenset()
+        kept = _snapshot_space(held, snapped, self._twins, nobodys)
+        vms = [
+            replace(
                 self._sized(
                     vm, taken.get(vm.uid), by_key, snapped, datastores,
-                    vm.uid.split("/", 1)[1] in (replicas or {}),
-                )
-                for vm in vms
-            ]
+                    vm.uid.split("/", 1)[1] in (replicas or {}), configs.get(vm.uid),
+                ),
+                snapshot_seen_gib=kept.get(vm.uid.split("/", 1)[1], Decimal(0)),
+            )
+            for vm in vms
+        ]
+        hosts = self._serving(hosts, vms, replicas or {}, config)
 
         on_ds: dict[str, list[str]] = {}
         for vm in vms:
@@ -229,6 +290,12 @@ class ProxmoxInventory:
             replace(ds, vms=tuple(on_ds.get(ds.uid, ())))
             for ds in sorted(datastores.values(), key=lambda ds: ds.uid)
         )
+        unread = self._never_read(datastores)
+        if unread:
+            log.warning(
+                "%s: no answer for the storage of %s, and none before: the pool is priced "
+                "without it", self.endpoint, ", ".join(unread),
+            )
         names = {h.name for h in hosts}
         placed = tuple(vm for vm in vms if vm.host in names)
         pools: tuple[Pool, ...] = ()
@@ -243,6 +310,7 @@ class ProxmoxInventory:
             orphan_vms=tuple(vm for vm in vms if vm.host not in names),
             datastores=stores,
             volumes=guest_volumes,
+            unread=unread,
         )
         if usage_window_days > 0:
             samples, min_samples = self.samples(site.vms(), usage_window_days, online)
@@ -307,28 +375,59 @@ class ProxmoxInventory:
         """`days` put back off each node's and guest's month rrd (30 days on pve 9, 35 on
         8). one read per node and guest, the same reads the ui's graphs make"""
         self._require()
-        online = {h.name for p in site.pools for h in p.hosts if h.powered_on}
+        # a node that is down too: every node keeps the whole cluster's rrd
         nodes: dict[str, Slots | None] = {}
         for name in sorted({h.name for p in site.pools for h in p.hosts}):
-            found = self._try(f"/nodes/{name}/rrddata", **_MONTH) if name in online else None
+            found = self._try(f"/nodes/{name}/rrddata", **_MONTH)
             nodes[name] = Slots.of(found) if isinstance(found, list) else None
         guests: dict[str, Slots | None] = {}
         for vm in site.vms():
-            if vm.host not in online:
-                guests[vm.uid] = None
-                continue
             kind, vmid = vm.uid.split("/", 1)
             found = self._try(f"/nodes/{vm.host}/{kind}/{vmid}/rrddata", **_MONTH)
             guests[vm.uid] = Slots.of(found) if isinstance(found, list) else None
+        if self._silent.get(_RRD, 0) >= SILENT_AFTER:
+            # the rest wasn't asked, and a guest with no rows reads as one that was off
+            raise NoAnswer("the rrd stopped answering")
         return rebuild(site, nodes, guests, days, now=time.time())
 
     def _try(self, path: str, /, **params: object) -> Any:
         # one node or guest failing is not the pass, a missing privilege still is
+        whom = _asked_of(path)
+        if self._silent.get(whom, 0) >= SILENT_AFTER:
+            return None
         try:
-            return self.get(path, **params)
+            found = self.get(path, **params)
         except (ProxmoxError, urllib.error.URLError, TimeoutError, OSError) as exc:
             log.warning("%s: %s unreadable: %s", self.endpoint, path, exc)
+            silent = isinstance(exc, NoAnswer) or not isinstance(exc, ProxmoxError)
+            # a dead export hangs its own list, that says nothing of the node
+            if whom and silent and not path.endswith("/content"):
+                self._silent[whom] = self._silent.get(whom, 0) + 1
+                if self._silent[whom] == SILENT_AFTER and self._alive(whom, path):
+                    # a few guests that hang, the node is there
+                    self._spared.add(whom)
+                    del self._silent[whom]
+                elif self._silent[whom] == SILENT_AFTER:
+                    log.warning(
+                        "%s: %s left %d reads in a row unanswered, not asked again this pass",
+                        self.endpoint, whom, SILENT_AFTER,
+                    )
             return None
+        self._silent.pop(whom, None)
+        return found
+
+    def _alive(self, whom: str, path: str) -> bool:
+        if whom in self._spared:
+            return False
+        node = f"/nodes/{path.split('/')[2]}"
+        try:
+            if whom == _RRD:
+                self.get(f"{node}/rrddata", timeframe="hour", cf="AVERAGE")
+            else:
+                self.get(f"{node}/status")
+        except (NoPermission, ProxmoxError, OSError):
+            return False
+        return True
 
     def _soft(self, path: str, /, **params: object) -> Any:
         """the leftover reads: a role without one turns the verdict off, not the pass"""
@@ -348,7 +447,7 @@ class ProxmoxInventory:
                 cores = _int(cpu.get("cores"))  # pve sums cores over all sockets already
                 ram = _int(mem.get("total"))
                 if cores > 0 and ram > 0:
-                    return Host(
+                    self._seen[name] = host = Host(
                         name=name,
                         cores=cores,
                         threads=_int(cpu.get("cpus")) or cores,
@@ -358,8 +457,14 @@ class ProxmoxInventory:
                         sockets=_int(cpu.get("sockets")) or None,
                         subscription=_subscription(self._try(f"/nodes/{name}/subscription")),
                     )
+                    return host
+        known = self._seen.get(name)
+        if isinstance(known, Host):
+            return replace(known, powered_on=name in online)
         # offline, or status unreadable: /nodes only knows logical cpus, an upper bound
         cpus, ram = _int(row.get("maxcpu")), _int(row.get("maxmem"))
+        if cpus <= 0 or ram <= 0:
+            cpus, ram = self._last_size(name)
         if cpus <= 0 or ram <= 0:
             log.warning("%s: node %s reports no cpu or memory, left out", self.endpoint, name)
             return None
@@ -377,6 +482,38 @@ class ProxmoxInventory:
             ram_gib=Decimal(ram) / BYTES_PER_GIB,
             powered_on=name in online,
         )
+
+    def _last_size(self, name: str) -> tuple[int, int]:
+        """a down node's cpus and ram off its rrd, /nodes drops them after five minutes"""
+        rows = _rows(self._try(f"/nodes/{name}/rrddata", **_MONTH))
+        for row in sorted(rows, key=lambda r: _num(r.get("time")), reverse=True):
+            cpus, ram = _int(row.get("maxcpu")), _int(row.get("memtotal"))
+            if cpus > 0 and ram > 0:
+                return cpus, ram
+        return 0, 0
+
+    def _last_seen(
+        self, datastores: dict[str, Datastore], config: dict[str, dict] | None
+    ) -> dict[str, Datastore]:
+        """the storages nobody answered for this pass, as they were: every node of theirs
+        is down or silent, or pve has them enabled and can't reach them. one an admin
+        disabled or removed is gone"""
+        lost = self._down | self._mute
+
+        def kept(sid: str) -> bool:
+            return config is None or (sid in config and not _int(config[sid].get("disable")))
+
+        return {
+            uid: replace(ds, stale=True, within=None, free_group=None)
+            for uid, ds in self._seen.items()
+            if isinstance(ds, Datastore) and uid not in datastores
+            and kept(uid.rsplit("/", 1)[-1])
+            and (uid in self._away or lost.issuperset(ds.mount_hosts))
+        }
+
+    def _never_read(self, datastores: dict[str, Datastore]) -> tuple[str, ...]:
+        known = {node for ds in datastores.values() for node in ds.mount_hosts}
+        return tuple(sorted((self._mute - known) | (self._away - datastores.keys())))
 
     def _storages(
         self, nodes: list[str], config: dict[str, dict]
@@ -397,16 +534,23 @@ class ProxmoxInventory:
         listed: list[Volume] = []
         answered: set[str] = set()
         for node in nodes:
-            for row in _rows(self._try(f"/nodes/{node}/storage")):
+            rows = self._try(f"/nodes/{node}/storage")
+            if not isinstance(rows, list):
+                self._mute.add(node)
+            for row in _rows(rows):
                 sid = _text(row.get("storage"))
                 content = set(_text(row.get("content")).split(","))
                 total = _int(row.get("total"))
-                if not sid or not content & GUEST_CONTENT or total <= 0:
-                    continue
-                if row.get("active") is not None and not _int(row.get("active")):
+                if not sid or not content & GUEST_CONTENT:
                     continue
                 shared = bool(_int(row.get("shared")))
                 uid = _ds_uid(sid, node, shared)
+                if row.get("active") is not None and not _int(row.get("active")):
+                    if _int(row.get("enabled")):
+                        self._away.add(uid)
+                    continue
+                if total <= 0:
+                    continue
                 mounts.setdefault(uid, []).append(node)
                 if uid in out:
                     continue
@@ -425,7 +569,6 @@ class ProxmoxInventory:
                     used_bytes = _int(raw) if raw is not None else None
                     volumes[_vol_key(volid, node, shared)] = (size, used_bytes)
                     held[uid] += size
-                    when = _num(item.get("ctime"))
                     listed.append(
                         Volume(
                             key=_volume_key(uid, volid),
@@ -433,7 +576,8 @@ class ProxmoxInventory:
                             datastore=uid,
                             vmid=_text(item.get("vmid")),
                             size_gib=Decimal(size) / BYTES_PER_GIB,
-                            created=datetime.fromtimestamp(when, UTC) if when > 0 else None,
+                            created=_moment(item.get("ctime")),
+                            by_pve=_by_pve(volid),
                         )
                     )
                 out[uid] = Datastore(
@@ -473,6 +617,9 @@ class ProxmoxInventory:
         for uid, ds in sorted(datastores.items()):
             sid = uid.rsplit("/", 1)[-1]
             kind = ds.kind or ""
+            if ds.stale:
+                why[uid] = "nobody answered for it this time"
+                continue
             if uid in twins:
                 # each id lists the other's disks, and a guest names only one of them
                 why[uid] = (
@@ -500,6 +647,7 @@ class ProxmoxInventory:
                         size_gib=Decimal(size) / BYTES_PER_GIB,
                         created=known.created if known else None,
                         exact=exact,
+                        by_pve=_by_pve(volid),
                     )
                 whole.add(uid)
                 continue
@@ -507,7 +655,8 @@ class ProxmoxInventory:
                 why[uid] = "its volume list didn't come back"
                 continue
             if everything is None:
-                everything = self._soft("/access/permissions") or {}
+                answer = self._soft("/access/permissions")
+                everything = answer if isinstance(answer, dict) else {}
             if not self._lists_guest_volumes(sid, everything):
                 why[uid] = (
                     f"pve lists the guest volumes of {kind or 'this'} storage only to a "
@@ -518,6 +667,12 @@ class ProxmoxInventory:
                 if volume.datastore == uid:
                     found[volume.key] = volume
             whole.add(uid)
+        for uid, others in _one_group(datastores, found.values(), config or {}).items():
+            whole.discard(uid)
+            why[uid] = (
+                f"{', '.join(others)} lists the same volumes, so it is one storage that isn't "
+                "ticked shared in pve"
+            )
         return sorted(found.values(), key=lambda v: v.key), whole, why
 
     def _report(self, node: str, *, fresh: bool) -> str | None:
@@ -526,8 +681,12 @@ class ProxmoxInventory:
         if node in self._read:
             return self._read[node]
         kept = self._reports.get(node)
-        if kept is not None and not fresh and time.monotonic() - kept[0] < self._report_max_age:
-            text: str | None = kept[1]
+        young = kept is not None and time.monotonic() - kept[0] < self._report_max_age
+        text: str | None
+        if kept is not None and not fresh and (young or node in self._down):
+            text = kept[1]
+        elif node in self._down:
+            text = None
         else:
             found = self._soft(f"/nodes/{node}/report")
             text = _report_kept(found) if isinstance(found, str) else None
@@ -556,13 +715,11 @@ class ProxmoxInventory:
             if text is None:
                 continue
             snaps = _report_snapshot_bytes(text, config[sid])
+            snapped |= {_volume_key(uid, f"{sid}:{name}"): n for name, n in snaps.items()}
             for name, size, exact in _report_volumes(text, config[sid]) or []:
-                key = _volume_key(uid, f"{sid}:{name}")
-                if name in snaps:
-                    snapped[key] = snaps[name]
                 if exact:
                     # zfs used counts the snapshots, they are priced on their own
-                    held[key] = max(size - snaps.get(name, 0), 0)
+                    held[_volume_key(uid, f"{sid}:{name}")] = max(size - snaps.get(name, 0), 0)
         return held, snapped
 
     def _promised(
@@ -576,7 +733,7 @@ class ProxmoxInventory:
         """what every disk on a storage may grow to: its used space plus each thin disk's
         unwritten promise, at least every disk's size. a content list shows that to a
         token that may change disks only, the guest configs and the report show it to
-        any. what thin-overcommit is judged on"""
+        any. what thin-overcommit is judged on, for two ids on one space together"""
         size: dict[str, dict[str, int]] = {}
         for vm in vms:
             config = configs.get(vm.uid)
@@ -585,7 +742,7 @@ class ProxmoxInventory:
             kind, vmid = vm.uid.split("/", 1)
             node = vm.host or ""
             for storage, volid, full in _disks(kind, config):
-                key = _resolve(volid, node, datastores)
+                key = _resolve(volid, node, datastores, self._twins)
                 stores = [key]
                 if key.startswith(_ds_uid(storage, node, False) + ":"):
                     stores += [
@@ -595,7 +752,9 @@ class ProxmoxInventory:
                 for one in stores:
                     # a replica counts once the job has written it
                     if one == key or one in held:
-                        size.setdefault(one.split(":", 1)[0], {})[one] = full
+                        ds = datastores.get(one.split(":", 1)[0])
+                        if ds is not None:
+                            size.setdefault(ds.within or ds.uid, {})[one] = full
         out = {}
         for uid, ds in datastores.items():
             disks = size.get(uid, {})
@@ -635,7 +794,7 @@ class ProxmoxInventory:
         out = dict(datastores)
         for uid, ds in rbd.items():
             sid = uid.rsplit("/", 1)[-1]
-            row = pools.get(_text(config[sid].get("pool")) or "rbd")
+            row = pools.get(_rbd_pool(config.get(sid, {})))
             if row is None:
                 continue
             auto = row.get("autoscale_status") if isinstance(row.get("autoscale_status"), dict) else {}
@@ -707,6 +866,7 @@ class ProxmoxInventory:
         unused: dict[str, tuple[tuple[str, str, str], ...]] = {}
         expected: set[str] = set()
         held: dict[str, list[str]] = {}
+        names: set[str] = set()
         blind = set(busy or ())
         for vm in vms:
             kind, vmid = vm.uid.split("/", 1)
@@ -740,7 +900,17 @@ class ProxmoxInventory:
                 taken[vm.uid] = {name: view for name, view in views if name}
             nodes = (node, *replicas.get(vmid, ()))
             keys: set[str] = set()
+            attached: set[str] = set()
             for snapshot, view in views:
+                names |= _names_by_path(kind, view)
+                # zfs over iscsi may be served off a node's own pool, under the same name
+                names |= {
+                    _bare(volid) for volid in _volume_refs(kind, view)
+                    if _text(self._defined.get(volid.partition(":")[0], {}).get("type")) == "zfs"
+                }
+                if not snapshot:
+                    slots = {k: v for k, v in view.items() if not k.startswith("unused")}
+                    attached.update(_volume_refs(kind, slots))
                 for volid in _volume_refs(kind, view):
                     found_keys = _ref_keys(volid, nodes, datastores)
                     keys |= found_keys
@@ -749,13 +919,22 @@ class ProxmoxInventory:
                             held.setdefault(key, []).append(snapshot)
             refs[vm.uid] = frozenset(keys)
             expected.update(
-                _resolve(volid, node, datastores) for _, volid, _ in _disks(kind, config)
+                _resolve(volid, node, datastores, self._twins)
+                for _, volid, _ in _disks(kind, config)
             )
             detached = []
+            in_use = {(v.partition(":")[0], _bare(v)) for v in attached}
             for key, value in sorted(config.items()):
                 if key.startswith("unused") and isinstance(value, str) and ":" in value:
                     volid = value.split(",", 1)[0]
-                    detached.append((key, volid, _resolve(volid, node, datastores)))
+                    sid = volid.partition(":")[0]
+                    # `qm rescan` lists a disk in use as unused, under a second id of its
+                    # pool. and a csi driver's disk a node vm let go of is the cluster's
+                    if _by_pve(volid) and not any(
+                        (one, _bare(volid)) in in_use for one in (sid, *self._twins.get(sid, ()))
+                    ):
+                        at = _resolve(volid, node, datastores, self._twins)
+                        detached.append((key, volid, at))
             if detached:
                 unused[vm.uid] = tuple(detached)
         blind |= self._unseeable(found, {vm.uid.split("/", 1)[1] for vm in vms})
@@ -767,7 +946,8 @@ class ProxmoxInventory:
             listed=frozenset(answered),
             unlisted={uid: unlisted[uid] for uid in sorted(unlisted) if uid not in answered},
             expected=frozenset(expected),
-            held={key: tuple(dict.fromkeys(names)) for key, names in held.items()},
+            held={key: tuple(dict.fromkeys(snaps)) for key, snaps in held.items()},
+            names=frozenset(names),
         )
 
     def _sees_all_guests(self) -> bool:
@@ -838,21 +1018,37 @@ class ProxmoxInventory:
         snapped: dict[str, int],
         datastores: dict[str, Datastore],
         replicated: bool,
+        config: dict | None = None,
     ) -> Vm:
-        """what its snapshots hold where the storage says: each ram state's volume, and
-        the zfs space its disks' snapshots keep. a guest whose snapshot configs weren't
-        all read is left as it is"""
-        if not vm.snapshots or taken is None or len(taken) != len(vm.snapshots):
+        """what its snapshots hold where the storage says: each ram state's volume, each
+        one's own volumes on an lvm chain, and the zfs space its disks' snapshots keep. a
+        guest whose snapshot configs weren't all read only names the storages that don't"""
+        if not vm.snapshots:
             return vm
         kind = vm.uid.split("/", 1)[0]
         node = vm.host or ""
+        if taken is None or len(taken) != len(vm.snapshots):
+            disks = _disks(kind, config or {})
+            silent = {storage for storage, volid, _ in disks
+                      if not _says(_resolve(volid, node, datastores, self._twins), snapped)}
+            return replace(vm, snapshot_unsized=tuple(sorted(silent)))
         snaps = []
+        # every disk a snapshot covers, once. an lvm chain's are counted per snapshot
+        covered: dict[str, str] = {}
         for snap in vm.snapshots:
+            own = 0
+            for storage, volid, _ in _disks(kind, taken[snap.name]):
+                key = _resolve(_chain_volid(volid, snap.name), node, datastores, self._twins)
+                if key in snapped:
+                    own += snapped[key]
+                else:
+                    covered[volid] = storage
+            snap = replace(snap, disk_gib=Decimal(own) / BYTES_PER_GIB)
             state = _text(taken[snap.name].get("vmstate")).split(",", 1)[0]
             if ":" not in state:
                 snaps.append(snap)
                 continue
-            volume = found.get(_resolve(state, node, datastores))
+            volume = found.get(_resolve(state, node, datastores, self._twins))
             snaps.append(
                 replace(
                     snap,
@@ -861,16 +1057,10 @@ class ProxmoxInventory:
                     state_storage=state.partition(":")[0],
                 )
             )
-        # every disk a snapshot covers, once
-        covered = {
-            volid: storage
-            for view in taken.values()
-            for storage, volid, _ in _disks(kind, view)
-        }
         held: int | None = None
         unsized: set[str] = set()
         for volid, storage in sorted(covered.items()):
-            key = _resolve(volid, node, datastores)
+            key = _resolve(volid, node, datastores, self._twins)
             # a linked clone's refer counts its base, replication keeps zfs snapshots of
             # its own
             linked = "/" in volid.partition(":")[2]
@@ -885,56 +1075,170 @@ class ProxmoxInventory:
             snapshot_unsized=tuple(sorted(unsized)),
         )
 
+    def _payers(
+        self, guests: list[dict], configs: dict[str, dict | None],
+        datastores: dict[str, Datastore],
+    ) -> dict[str, str]:
+        """disk -> the guest it is billed to, for one that more than one names (a cluster of
+        two vms, a kubernetes volume and the helper vm that owns it): a running one first,
+        then the one pve named it for"""
+        rows = {_guest_uid(r): r for r in guests}
+        named: dict[str, list[str]] = {}
+        for uid, config in sorted(configs.items()):
+            node = _text(rows[uid].get("node"))
+            for _, volid, _ in _disks(uid.split("/", 1)[0], config or {}):
+                key = _resolve(volid, node, datastores, self._twins)
+                named.setdefault(_place(key, self._twins), []).append(uid)
+
+        def rank(uid: str, place: str) -> tuple[bool, bool, str]:
+            off = _text(rows[uid].get("status")) != RUNNING
+            return off, uid.split("/", 1)[1] != _name_vmid(place.rsplit(":", 1)[-1]), uid
+
+        # one that isn't read this time stays as last seen, with the disk it paid for
+        out = {
+            place: uid for place, uid in self._shares.get("payers", {}).items()
+            if uid in configs and configs[uid] is None
+        }
+        for place, uids in named.items():
+            if place not in out and len(set(uids)) > 1:
+                out[place] = min(uids, key=lambda uid: rank(uid, place))
+        self._shares["payers"] = out
+        return out
+
+    def _linked_clones(self, configs: dict[str, dict | None]) -> dict[str, int]:
+        """vmid of a template -> how many guests are linked clones on its disks"""
+        known = self._shares.get("bases", {})
+        bases: dict[str, set[str]] = {}
+        for uid, config in configs.items():
+            if config is None:
+                bases[uid] = known.get(uid, set())
+                continue
+            # `local-lvm:base-9000-disk-0/vm-101-disk-0`
+            parts = {
+                _name_vmid(part) for _, volid, _ in _disks(uid.split("/", 1)[0], config)
+                for part in volid.partition(":")[2].split("/")[:-1]
+            }
+            bases[uid] = parts - {"", uid.split("/", 1)[1]}
+        self._shares["bases"] = bases
+        out: dict[str, int] = {}
+        for vmid in (vmid for found in bases.values() for vmid in found):
+            out[vmid] = out.get(vmid, 0) + 1
+        return out
+
+    def _config(self, row: dict, online: set[str]) -> dict | None:
+        """a guest's config. none = not read, which is not a guest with no disks"""
+        node = _text(row.get("node"))
+        if node not in online:
+            return None
+        found = self._try(f"/nodes/{node}/{_guest_uid(row)}/config")
+        return found if isinstance(found, dict) else None
+
+    def _serving(
+        self,
+        hosts: list[Host],
+        vms: list[Vm],
+        replicas: dict[str, tuple[str, ...]],
+        config: dict[str, dict] | None,
+    ) -> list[Host]:
+        """what the nodes with no guest running are there for: they keep the copies of a
+        replication job, or ceph's disks. asked of ceph only when there is such a node"""
+        busy = {vm.host for vm in vms if vm.running}
+        idle = {h.name for h in hosts if h.powered_on} - busy
+        if not idle:
+            return hosts
+        ours = any(
+            _text(row.get("type")) in ("rbd", "cephfs") and not _text(row.get("monhost"))
+            for row in (config or {}).values()
+        )
+        found = self._try("/cluster/ceph/metadata") if ours else None
+        osds = [_text(r.get("hostname")) for r in _rows(
+            found.get("osd") if isinstance(found, dict) else None
+        )]
+        guests = {vm.uid.split("/", 1)[1] for vm in vms}
+        out = []
+        for host in hosts:
+            what = []
+            if host.name in idle:
+                copies = sum(host.name in to for vmid, to in replicas.items() if vmid in guests)
+                if disks := osds.count(host.name):
+                    what.append(f"{disks} ceph osd(s)")
+                if copies:
+                    what.append(f"the replicas of {copies} guest(s)")
+            out.append(replace(host, serves=", ".join(what)))
+        return out
+
     def _vm(
         self,
         row: dict,
         online: set[str],
         datastores: dict[str, Datastore],
         volumes: dict[str, tuple[int, int | None]],
-        configs: dict[str, dict | None] | None = None,
-        held: dict[str, int] | None = None,
-        replicas: dict[str, tuple[str, ...]] | None = None,
+        configs: dict[str, dict | None],
+        held: dict[str, int],
+        replicas: dict[str, tuple[str, ...]],
+        payers: dict[str, str],
     ) -> Vm:
-        kind = _text(row.get("type")) or "qemu"
-        vmid = _text(row.get("vmid"))
+        uid = _guest_uid(row)
+        kind, vmid = uid.split("/", 1)
         node = _text(row.get("node"))
-        uid = f"{kind}/{vmid}"
-        config: dict = {}
-        found = None
-        if node in online:
-            found = self._try(f"/nodes/{node}/{kind}/{vmid}/config")
-            config = found if isinstance(found, dict) else {}
-        if configs is not None:
-            # none = not read, which is not the same as a guest with no disks
-            configs[uid] = found if isinstance(found, dict) else None
+        found = configs.get(uid)
+        config = found or {}
+        name = _text(row.get("name"))
+        known = self._seen.get(uid)
+        if (
+            found is None and isinstance(known, Vm)
+            # another name is another guest on the same vmid
+            and name in ("", known.name)
+        ):
+            return replace(
+                known,
+                host=node or None,
+                powered_on=_text(row.get("status")) == RUNNING,
+                node_down=node not in online,
+                incomplete=True,
+            )
         snapshots: tuple[Snapshot, ...] = ()
         if config.get("parent"):
             # `parent` in the config is the newest snapshot, none means there are none
             snapshots = _snapshots(uid, self._try(f"/nodes/{node}/{kind}/{vmid}/snapshot"))
 
-        disk = committed = 0
+        disk = committed = guessed = 0
         stores: set[str] = set()
         disks = _disks(kind, config)
-        held = held or {}
-        targets = (replicas or {}).get(vmid, ())
+        targets = replicas.get(vmid, ())
         copied: set[str] = set()
-        for storage, volid, size in disks:
-            shared_uid, local_uid = _ds_uid(storage, node, True), _ds_uid(storage, node, False)
-            ds_uid = shared_uid if shared_uid in datastores else local_uid
-            listed = volumes.get(_vol_key(volid, node, ds_uid == shared_uid))
+        counted: set[str] = set()
+        for _, volid, size in disks:
+            key = _resolve(volid, node, datastores, self._twins)
+            ds_uid = key.rpartition(":")[0]
+            ds = datastores.get(ds_uid)
+            if ds is None:
+                # a lun handed through, a storage pve can't size: not in the card's gib either
+                continue
+            stores.add(ds_uid)
+            place = _place(key, self._twins)
+            if place in counted or payers.get(place, uid) != uid:
+                # two guests name one disk, one of them pays for it
+                continue
+            counted.add(place)
+            local, sid = ds_uid.count("/") == 2, ds_uid.rsplit("/", 1)[-1]
+            listed = volumes.get(_vol_key(f"{sid}:{volid.partition(':')[2]}", node, not local))
             full = size or (listed[0] if listed else 0)
-            used = listed[1] if listed and listed[1] is not None else full
             # the report knows what a thin or zfs disk holds, a content list doesn't say
-            used = held.get(_volume_key(ds_uid, volid), used)
+            used = held.get(key, listed[1] if listed else None)
+            if used is None:
+                used = full
+                if ds.kind != "lvm":
+                    # nobody knows its fill, but it can't be more than its storage has in use
+                    used = min(full, int((ds.capacity_gib - ds.free_gib) * BYTES_PER_GIB))
+                    guessed += used
             disk += full
             committed += min(used, full) if full else used
-            if ds_uid in datastores:
-                stores.add(ds_uid)
-            if ds_uid != local_uid:
+            if not local:
                 continue
             # a replication job's copy on another node is this guest's space too
             for target in targets:
-                there = _ds_uid(storage, target, False)
+                there = _ds_uid(sid, target, False)
                 copy = held.get(_volume_key(there, volid))
                 if copy is None:
                     continue
@@ -942,9 +1246,9 @@ class ProxmoxInventory:
                 committed += min(copy, full) if full else copy
                 stores.add(there)
                 copied.add(target)
-        if not disks:
+        if found is None:
             # no config read, the cluster's own number is all there is
-            disk = committed = _int(row.get("maxdisk"))
+            disk = committed = guessed = _int(row.get("maxdisk"))
 
         vcpu, cpu_limit, unbounded = _guest_cpu(kind, config, row)
         ram = _int(row.get("maxmem"))
@@ -953,17 +1257,19 @@ class ProxmoxInventory:
         # with no tag field at all (pdm's) takes the config's
         pool = _text(row.get("pool")) or None
         tags = row.get("tags") if "tags" in row else config.get("tags")
-        return Vm(
+        vm = Vm(
             uid=uid,
-            name=_text(row.get("name")) or uid,
+            name=name or uid,
             host=node or None,
             powered_on=_text(row.get("status")) == RUNNING,
+            node_down=node not in online,
             template=bool(_int(row.get("template")) or _int(config.get("template"))),
             vcpu=vcpu,
             ram_gib=Decimal(ram) / BYTES_PER_GIB,
             disk_gib=Decimal(disk) / BYTES_PER_GIB,
             committed_gib=Decimal(committed) / BYTES_PER_GIB,
-            incomplete=vcpu <= 0 or ram <= 0,
+            guessed_gib=Decimal(guessed) / BYTES_PER_GIB,
+            incomplete=found is None or vcpu <= 0 or ram <= 0,
             bios_uuid=_smbios_uuid(config.get("smbios1")),
             snapshots=snapshots,
             datastores=tuple(sorted(stores)),
@@ -973,7 +1279,11 @@ class ProxmoxInventory:
             cpu_limit=cpu_limit,
             cpu_unbounded=unbounded,
             replicas=tuple(sorted(copied)),
+            volume_owner=_owns_a_volume(kind, vmid, name, disks),
         )
+        if not vm.incomplete:
+            self._seen[uid] = vm
+        return vm
 
     def _call(
         self,
@@ -1002,15 +1312,16 @@ class ProxmoxInventory:
                 raise ConfigError(f"{self.endpoint}: login refused for {self._user}") from None
             if exc.code == 403:
                 raise NoPermission(f"{method} {path}: {exc.reason}") from None
-            raise ProxmoxError(f"{method} {path}: http {exc.code} {exc.reason}") from None
+            kind = NoAnswer if exc.code in _NO_ANSWER else ProxmoxError
+            raise kind(f"{method} {path}: http {exc.code} {exc.reason}") from None
+        except (ValueError, http.client.HTTPException) as exc:
+            # a proxy's html page, or a body cut short. its repr may quote all of it
+            raise ProxmoxError(f"{method} {path}: no json came back, {exc}") from None
         return payload.get("data") if isinstance(payload, dict) else None
 
     def _fetch(self, request: urllib.request.Request) -> Any:
         """the one place that touches the network, tests swap it"""
-        with urllib.request.urlopen(  # noqa: S310 - https to the configured host only
-            request, timeout=TIMEOUT_SECONDS, context=self._ssl
-        ) as resp:
-            return json.loads(resp.read() or b"null")
+        return fetch_json(request, timeout=TIMEOUT_SECONDS, context=self._ssl)
 
     def _require(self) -> None:
         if not self._connected:
@@ -1019,8 +1330,7 @@ class ProxmoxInventory:
     def _ssl_context(self) -> ssl.SSLContext:
         if not self._verify_ssl:
             log.warning("proxmox tls verification is off for %s", self.endpoint)
-            return ssl._create_unverified_context()  # noqa: S323
-        return ssl.create_default_context(cafile=self._ca_bundle)
+        return tls_context(verify=self._verify_ssl, ca_bundle=self._ca_bundle)
 
 
 def _cluster_id(status: list[dict]) -> str | None:
@@ -1043,8 +1353,8 @@ def _disks(kind: str, config: dict) -> list[tuple[str, str, int]]:
     for key, value in sorted(config.items()):
         if not pattern.match(key) or not isinstance(value, str):
             continue
-        volume, *rest = value.split(",")
-        options = dict(part.split("=", 1) for part in rest if "=" in part)
+        volume = _volume_of(value)
+        options = dict(part.split("=", 1) for part in value.split(",") if "=" in part)
         if options.get("media") == "cdrom":
             continue
         # `none`, or a passthrough `/dev/...`, is no storage's space
@@ -1052,6 +1362,61 @@ def _disks(kind: str, config: dict) -> list[tuple[str, str, int]]:
             continue
         out.append((volume.split(":", 1)[0], volume, _bytes(options.get("size"))))
     return out
+
+
+def _volume_of(value: str) -> str:
+    # `local-lvm:vm-100-disk-0,size=8G`. by hand it may say `file=` or `volume=`, anywhere
+    parts = value.split(",")
+    named = (p.split("=", 1)[1] for p in parts if p.startswith(("file=", "volume=")))
+    return next(named, parts[0])
+
+
+def _guest_uid(row: dict) -> str:
+    return f"{_text(row.get('type')) or 'qemu'}/{_text(row.get('vmid'))}"
+
+
+def _unnamed(index: GuestVolumes) -> frozenset[str]:
+    """the volumes nobody points at, where that can be told"""
+    live = set().union(*index.refs.values())
+    return frozenset(
+        v.key for v in index.volumes
+        if v.key not in live and v.vmid not in index.blind and _bare(v.volid) not in index.names
+    )
+
+
+def _place(key: str, twins: dict[str, tuple[str, ...]]) -> str:
+    """a volume key that is the same under every id that lists the volume. sharing the
+    space isn't enough: a dataset in the pool, or a namespace, has volumes of its own"""
+    uid, _, name = key.rpartition(":")
+    where, _, sid = uid.rpartition("/")
+    return f"{where}/{min((sid, *twins.get(sid, ())))}:{name}"
+
+
+def _snapshot_space(
+    held: dict[str, int], snapped: dict[str, int], twins: dict[str, tuple[str, ...]],
+    nobodys: frozenset[str],
+) -> dict[str, Decimal]:
+    """vmid -> gib the node reports show snapshots of its disks to hold: zfs space, lvm
+    chain volumes, saved ram. two ids on one space show the same volume, it counts once.
+    a leftover's are in its own size"""
+    seen: dict[tuple[str, bool], int] = {}
+    for sizes, own in ((held, True), (snapped, False)):
+        for key, size in sizes.items():
+            if key in nobodys or (own and "-state-" not in key.rpartition(":")[2]):
+                continue
+            seen[(_place(key, twins), own)] = size
+    out: dict[str, Decimal] = {}
+    for (place, _), size in seen.items():
+        vmid = _name_vmid(place.rpartition(":")[2].removeprefix("snap_"))
+        out[vmid] = out.get(vmid, Decimal(0)) + Decimal(size) / BYTES_PER_GIB
+    return out
+
+
+def _says(key: str, snapped: dict[str, int]) -> bool:
+    # a zfs disk by its own name, a disk on an lvm chain by its snapshots' names
+    uid, _, name = key.rpartition(":")
+    chain = f"{uid}:snap_{name.removesuffix('.qcow2')}_"
+    return key in snapped or any(one.startswith(chain) for one in snapped)
 
 
 def _snapshots(vm_uid: str, found: object) -> tuple[Snapshot, ...]:
@@ -1071,13 +1436,12 @@ def _snapshots(vm_uid: str, found: object) -> tuple[Snapshot, ...]:
 
     out = []
     for name, row in rows.items():
-        when = _num(row.get("snaptime"))
         out.append(
             Snapshot(
                 uid=f"{vm_uid}@{name}",
                 name=name,
                 path=path(name),
-                created=datetime.fromtimestamp(when, UTC) if when > 0 else None,
+                created=_moment(row.get("snaptime")),
                 ram_state=bool(_int(row.get("vmstate"))),
             )
         )
@@ -1181,33 +1545,159 @@ def _backing(storage: dict) -> tuple[str, ...] | None:
     return None
 
 
+def _keeps_in(storage: dict, config: dict[str, dict]) -> tuple[str, ...] | None:
+    """where a storage's guest volumes are, the same for every id on it"""
+    kind = _text(storage.get("type"))
+    if (found := _backing(storage)) is not None:
+        return found
+    if kind == "rbd":
+        mons = sorted(m for m in re.split(r"[\s,;]+", _text(storage.get("monhost"))) if m)
+        return (kind, ",".join(mons), _text(storage.get("pool")) or "rbd",
+                _text(storage.get("namespace")))
+    if kind in ("dir", "btrfs"):
+        return ("dir", _text(storage.get("path")).rstrip("/"))
+    where = _storage_id(storage, config)
+    return (where, _text(storage.get("subdir")).strip("/")) if where else None
+
+
+def _rbd_pool(storage: dict) -> str:
+    # an erasure coded storage keeps its images' data in another pool, pve sizes it off that
+    return _text(storage.get("data-pool")) or _text(storage.get("pool")) or "rbd"
+
+
+def _one_space(
+    datastores: dict[str, Datastore], config: dict[str, dict]
+) -> dict[str, Datastore]:
+    """which storages are part of another one's space, and which share a zpool's free one.
+    each id on a ceph pool, a thin pool or an export reports all of it as its own, and a zfs
+    dataset's used is in its parent's too. a volume group counts a thin pool on it as used,
+    so its size comes off the plain lvm storage on that group"""
+    out = dict(datastores)
+    spaces: dict[tuple[str, ...], list[tuple[str, str]]] = {}
+    for uid, ds in sorted(datastores.items()):
+        row = config.get(uid.rsplit("/", 1)[-1]) or {}
+        kind, path = _text(row.get("type")), ""
+        found = _backing(row)
+        if kind == "zfspool":
+            path = f"{_text(row.get('pool'))}/"
+            found = (kind, path.partition("/")[0])
+            if uid.count("/") == 2:
+                out[uid] = replace(ds, free_group="/".join(("zpool", *ds.mount_hosts, found[1])))
+        if found is not None:
+            # a pool of the same name on another node is another pool
+            keys = [(node, *found) for node in ds.mount_hosts]
+            if kind == "lvm" and uid.count("/") == 1:
+                # ticked shared: one group, whatever nodes each id is limited to. with no
+                # lun named, two arrays may each have a group of that name
+                size = "" if row.get("base") else str(ds.capacity_gib)
+                keys.append((_storage_id(row, config) or "", size, *found))
+        elif kind == "rbd":
+            keys = [(kind, _text(row.get("monhost")), _rbd_pool(row))]
+        else:
+            where = _storage_id(row, config)
+            keys = [(where,)] if where else []
+        for key in keys:
+            spaces.setdefault(key, []).append((path, uid))
+    for ids in spaces.values():
+        ids.sort(key=lambda one: (len(one[0]), one[1]))
+        for path, uid in ids:
+            first = next(one for one in ids if path.startswith(one[0]))[1]
+            if first != uid and out[uid].within is None:
+                out[uid] = replace(out[uid], within=out[first].within or first)
+
+    def group(uid: str) -> str:
+        return _text((config.get(uid.rsplit("/", 1)[-1]) or {}).get("vgname"))
+
+    for uid, ds in datastores.items():
+        thin = sum(
+            (t.capacity_gib for t in out.values()
+             if ds.kind == "lvm" and t.kind == "lvmthin" and t.within is None
+             # no group named is a config that wasn't read, not the same group
+             and group(uid) and group(uid) == group(t.uid)
+             and set(t.mount_hosts) <= set(ds.mount_hosts)),
+            Decimal(0),
+        )
+        # one as last seen had it taken off back then
+        if 0 < thin < ds.capacity_gib and not ds.stale:
+            out[uid] = replace(
+                out[uid],
+                capacity_gib=ds.capacity_gib - thin,
+                provisioned_gib=max(ds.provisioned_gib - thin, Decimal(0)),
+            )
+    return out
+
+
 def _backing_name(kind: str) -> str:
-    return {"lvmthin": "thin pool", "lvm": "volume group", "zfspool": "zfs pool"}.get(
-        kind, "backing"
-    )
+    return {
+        "lvmthin": "thin pool", "lvm": "volume group", "zfspool": "zfs pool",
+        "rbd": "ceph pool", "nfs": "export", "cifs": "share", "dir": "folder",
+    }.get(kind, "backing")
+
+
+def _twin_ids(config: dict[str, dict]) -> dict[str, tuple[str, ...]]:
+    """storage id -> the other ids that keep their volumes in the same place. a disabled
+    one counts too, a running guest may still name it"""
+    spots: dict[tuple[str, ...], list[str]] = {}
+    for sid, row in sorted(config.items()):
+        if (found := _keeps_in(row, config)) is not None:
+            spots.setdefault(found, []).append(sid)
+    return {
+        sid: tuple(one for one in sids if one != sid)
+        for sids in spots.values() if len(sids) > 1 for sid in sids
+    }
 
 
 def _same_backing(
     datastores: dict[str, Datastore], config: dict[str, dict] | None
 ) -> dict[str, tuple[str, ...]]:
-    """datastore uid -> the other storage ids on its node with the same backing"""
-    by: dict[tuple, list[str]] = {}
+    """datastore uid -> its twin ids that may be on the same node. a local group or pool
+    of that name on other nodes is another one"""
+    config = config or {}
+    twins = _twin_ids(config)
+    out = {}
     for uid, ds in datastores.items():
-        sid = uid.rsplit("/", 1)[-1]
-        found = _backing(config[sid]) if config and sid in config else None
-        if found is None or not ds.mount_hosts:
-            continue
-        for node in ds.mount_hosts:
-            by.setdefault((node, *found), []).append(uid)
-    out: dict[str, set[str]] = {}
-    for uids in by.values():
-        if len(uids) < 2:
-            continue
-        for uid in uids:
-            out.setdefault(uid, set()).update(
-                u.rsplit("/", 1)[-1] for u in uids if u != uid
-            )
-    return {uid: tuple(sorted(sids)) for uid, sids in out.items()}
+        others = []
+        for other in twins.get(uid.rsplit("/", 1)[-1], ()):
+            nodes = {n for n in re.split(r"[\s,;]+", _text(config[other].get("nodes"))) if n}
+            shared = uid.count("/") == 1 or _int(config[other].get("shared"))
+            if shared or not nodes or nodes & set(ds.mount_hosts):
+                others.append(other)
+        if others:
+            out[uid] = tuple(others)
+    return out
+
+
+def _one_group(
+    datastores: dict[str, Datastore], found: Iterable[Volume], config: dict[str, dict]
+) -> dict[str, tuple[str, ...]]:
+    """datastore uid -> the names of the ones on other nodes with its size and its volumes:
+    a volume group on a lun every node sees, or an export mounted as a folder, that nobody
+    ticked shared. each node may have its own id for it"""
+    lists: dict[str, set[str]] = {}
+    for volume in found:
+        lists.setdefault(volume.datastore, set()).add(_bare(volume.volid))
+
+    def where(uid: str) -> tuple:
+        row = config.get(uid.rsplit("/", 1)[-1]) or {}
+        return datastores[uid].capacity_gib, datastores[uid].kind, _keeps_in(row, config)
+
+    def one(uid: str, other: str) -> bool:
+        if uid.split("/")[1] == other.split("/")[1] or where(uid) != where(other):
+            return False
+        # the nodes' lists are read one after the other, a disk made in between is in one
+        # only. a thin pool is hardly ever on a shared lun, there half isn't enough
+        both, either = lists[uid] & lists[other], lists[uid] | lists[other]
+        return 2 * len(both) >= len(either) + (datastores[uid].kind == "lvmthin")
+
+    local = [
+        uid for uid in sorted(lists) if uid.count("/") == 2 and uid in datastores
+        and datastores[uid].kind in ("lvm", "lvmthin", "dir")
+    ]
+    out = {
+        uid: tuple(datastores[other].name for other in local if one(uid, other))
+        for uid in local
+    }
+    return {uid: others for uid, others in out.items() if others}
 
 
 def _report_kept(report: str) -> str:
@@ -1289,12 +1779,23 @@ def _report_volumes(report: str, storage: dict) -> list[tuple[str, int, bool]] |
 def _report_snapshot_bytes(report: str, storage: dict) -> dict[str, int]:
     """name -> what its snapshots hold, per zfs guest volume where used minus refer is
     just that: a subvol, or a zvol on a sparse storage. a zvol with a reservation counts
-    the reservation in used too, so it isn't here"""
-    if _text(storage.get("type")) != "zfspool":
+    the reservation in used too, so it isn't here. on lvm a snapshot is a volume of its
+    own in a chain, `snap_vm-100-disk-0_nightly.qcow2`, so that name -> its size"""
+    kind = _text(storage.get("type"))
+    out = {}
+    if kind == "lvm":
+        for line in _report_section(report, "lvs") or []:
+            cols = line.split()  # LV VG Attr LSize
+            if (
+                len(cols) >= 4 and cols[1] == _text(storage.get("vgname"))
+                and _CHAIN_NAME.match(cols[0]) and not cols[2].startswith("V")
+            ):
+                out[cols[0]] = _report_bytes(cols[3])
+        return out
+    if kind != "zfspool":
         return {}
     parent = _text(storage.get("pool"))
     sparse = bool(_int(storage.get("sparse")))
-    out = {}
     for line in _report_section(report, "zfs list") or []:
         cols = line.split()  # NAME USED AVAIL REFER MOUNTPOINT
         if len(cols) < 4:
@@ -1317,6 +1818,31 @@ def _name_vmid(name: str) -> str:
     return match.group(2) if match else ""
 
 
+def _bare(volid: str) -> str:
+    # `nfs:9999/vm-9999-pvc-1.raw` -> `vm-9999-pvc-1.raw`
+    return volid.split(":", 1)[-1].rsplit("/", 1)[-1]
+
+
+def _chain_volid(volid: str, snapshot: str) -> str:
+    # `san:vm-100-disk-0.qcow2` at `nightly` -> `san:snap_vm-100-disk-0_nightly.qcow2`
+    stem = _bare(volid).removesuffix(".qcow2")
+    return f"{volid.partition(':')[0]}:snap_{stem}_{snapshot}.qcow2"
+
+
+def _by_pve(volid: str) -> bool:
+    return bool(_PVE_NAME.match(_bare(volid)))
+
+
+def _owns_a_volume(kind: str, vmid: str, name: str, disks: list[tuple[str, str, int]]) -> bool:
+    """the proxmox csi driver's replicated volumes: pve only replicates a guest's disk, so
+    the driver makes a vm named for the pv, its one disk is `vm-<vmid>-<that name>`"""
+    own = f"vm-{vmid}-{name}"
+    return (
+        kind == "qemu" and bool(disks) and not _PVE_NAME.match(own)
+        and all(_bare(volid) == own for _, volid, _ in disks)
+    )
+
+
 def _ds_uid(storage: str, node: str, shared: bool) -> str:
     # a local storage is one per node, `local-lvm` on two nodes is two arrays
     return f"storage/{storage}" if shared else f"storage/{node}/{storage}"
@@ -1329,7 +1855,7 @@ def _vol_key(volid: str, node: str, shared: bool) -> str:
 def _volume_key(ds_uid: str, volid: str) -> str:
     # the last path part is the volume: `9000/base-9000-disk-0.qcow2/101/vm-101-disk-0.qcow2`
     # (a linked clone on a dir storage) lists as `101/vm-101-disk-0.qcow2`, same last part
-    return f"{ds_uid}:{volid.split(':', 1)[-1].rsplit('/', 1)[-1]}"
+    return f"{ds_uid}:{_bare(volid)}"
 
 
 def _volume_refs(kind: str, config: dict) -> list[str]:
@@ -1339,17 +1865,52 @@ def _volume_refs(kind: str, config: dict) -> list[str]:
     for key, value in config.items():
         if not isinstance(value, str) or not (key == "vmstate" or pattern.match(key)):
             continue
-        volume = value.split(",", 1)[0]
+        volume = _volume_of(value)
         if ":" in volume and not volume.startswith("/"):
             out.append(volume)
     return out
 
 
-def _resolve(volid: str, node: str, datastores: dict[str, Datastore]) -> str:
-    """the one volume key a reference names on the guest's node"""
+def _names_by_path(kind: str, config: dict) -> set[str]:
+    """guest volumes a config uses by path and not by storage: a mount of
+    `/tank/subvol-170-disk-0`, `/dev/pve/vm-101-disk-0`, qemu's `args`, lxc's raw lines"""
+    pattern = QEMU_DISK if kind == "qemu" else LXC_DISK
+    out: set[str] = set()
+    for key, value in config.items():
+        text = value if isinstance(value, str) else json.dumps(value)
+        by_storage = (
+            (key == "vmstate" or pattern.match(key)) and not _volume_of(text).startswith("/")
+        )
+        if by_storage or key == "description" or "/" not in text:
+            continue
+        # device mapper doubles every dash, `/dev/mapper/pve-vm--101--disk--0`
+        out |= {*_NAME_IN_PATH.findall(text), *_NAME_IN_PATH.findall(text.replace("--", "-"))}
+    return out
+
+
+def _asked_of(path: str) -> str:
+    # `/nodes/pve-2/qemu/101/config` -> `node pve-2`, whose silence it is when nothing comes
+    # back. the node clont talks to answers every rrd itself, those count together
+    parts = path.split("/")
+    if parts[-1] == "rrddata":
+        return _RRD
+    return f"node {parts[2]}" if parts[1] == "nodes" and len(parts) > 3 else ""
+
+
+def _resolve(
+    volid: str, node: str, datastores: dict[str, Datastore], twins: dict[str, tuple[str, ...]]
+) -> str:
+    """the one volume key a reference names on the guest's node. nothing is read of a
+    disabled id, a disk on it is found under another id of its space"""
     storage = volid.partition(":")[0]
-    shared = _ds_uid(storage, "", True)
-    return _volume_key(shared if shared in datastores else _ds_uid(storage, node, False), volid)
+    for uid in (_ds_uid(storage, "", True), _ds_uid(storage, node, False)):
+        if uid in datastores:
+            return _volume_key(uid, volid)
+    for sid in twins.get(storage, ()):
+        for uid in (_ds_uid(sid, "", True), _ds_uid(sid, node, False)):
+            if uid in datastores and node in datastores[uid].mount_hosts:
+                return _volume_key(uid, volid)
+    return _volume_key(_ds_uid(storage, node, False), volid)
 
 
 def _ref_keys(volid: str, nodes: tuple[str, ...], datastores: dict[str, Datastore]) -> set[str]:
@@ -1404,6 +1965,14 @@ def _int(value: object) -> int:
         return int(float(value))  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _moment(value: object) -> datetime | None:
+    when = _num(value)
+    try:
+        return datetime.fromtimestamp(when, UTC) if when > 0 else None
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 def _num(value: object) -> float:

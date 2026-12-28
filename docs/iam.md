@@ -1,7 +1,8 @@
 # read-only access setup
 
-most of this page is aws iam. own iron (vmware) and kubernetes are at the
-bottom — one built-in role and one `get`/`list` rbac rule, nothing custom.
+most of this page is aws iam. own iron ([vmware](#own-iron-a-vsphere-read-only-account),
+[proxmox](#own-iron-a-proxmox-ve-token)) and kubernetes are at the bottom — a built-in
+role each and one `get`/`list` rbac rule, nothing custom.
 
 clont only ever **reads** from your aws accounts. for each account you watch,
 make one iam role that clont assumes, with a read-only permissions policy and a
@@ -621,8 +622,57 @@ three things worth knowing:
 - **`Cns.Searchable` is optional too**, vcenter only: `cns-leftover` lists csi
   volumes with `CnsQueryVolume` (a read, `/vsanHealth` endpoint, same session).
   without it one warning, no verdict.
-- the sdk is an extra: `pip install clont[vsphere]` (pyvmomi). an aws-only
+- the sdk is an extra: `pip install clont[vsphere]` (pyvmomi). a plain
   install doesn't pull it.
+
+## own iron: a proxmox ve token
+
+the built-in **PVEAuditor** role on `/`, for a user with an api token:
+
+```sh
+pveum user add clont@pve
+pveum acl modify / -user clont@pve -role PVEAuditor
+pveum user token add clont@pve ro --privsep 0   # prints the secret once
+```
+
+every call clont makes with it is a `GET`. a plain user with a password works too, then
+there is one `POST /access/ticket`, the login itself.
+
+| what it reads | for |
+|---|---|
+| `/cluster/status`, `/nodes`, a node's `status` | which nodes there are and how big |
+| `/cluster/resources`, a guest's `config`, `snapshot`, `pending` | the guests, their disks and whatever else they point at |
+| `/storage`, a node's `storage`, a storage's `content` | how big and how full each storage is |
+| a node's `report` | its `lvs` and `zfs list`, what each volume holds. a few seconds of work for the node, about every six hours |
+| `rrddata` of nodes and guests | usage, traffic and the past days |
+| a node's `ceph/pool`, `/cluster/ceph/metadata` | a pool's copies and raw size, which nodes hold ceph's disks |
+| a node's `tasks`, `/cluster/replication` | what is moving right now, that is never a leftover |
+| a node's `subscription` | level, sockets, due date. pve sends the key along, clont drops it |
+| `/access/permissions` | what the token itself may see |
+
+three things worth knowing:
+
+- **clont never asks for more than PVEAuditor.** pve lists the guest volumes on ceph,
+  nfs and dir storages only to a token that may change disks. clont stays read-only
+  instead: it says which storages it couldn't judge and keeps their size in
+  `unaccounted-storage`.
+- **keep the role on `/`.** a guest the token can't see leaves disks that look like
+  nobody's. so without `VM.Audit` on all of `/vms` clont judges no volume at all, and
+  without it on one vmid it calls nothing of that vmid an orphan.
+- **the token goes to the host you named and nowhere else.** clont follows no redirect
+  with it.
+
+a backup server and a datacenter manager are read with their own tokens, read-only too.
+both want the role for the user *and* for its token:
+
+| | role | on |
+|---|---|---|
+| proxmox backup server | `DatastoreAudit` | `/datastore` |
+| proxmox datacenter manager | `ResourceAuditor` | `/resource` |
+
+`DatastoreAudit` sees which backups there are and how big, it can't open one or remove
+one. a datacenter manager reads each cluster with the token it was given for that, clont
+never sees it. the commands are in [setup-proxmox.md](setup-proxmox.md).
 
 ## kubernetes: get / list, nothing else
 

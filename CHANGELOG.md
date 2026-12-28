@@ -1,5 +1,63 @@
 # changelog
 
+## 0.7.1
+
+### fixes
+
+- proxmox with kubernetes on it: a disk the csi driver made (`vm-9999-pvc-…`) was
+  reported as a leftover. only a name proxmox itself gives can be one now. a cluster's
+  volume that no guest uses is named in `unaccounted-storage` as one to ask about, and
+  not counted there. while such a cluster can't be read, nothing on the site is judged
+- proxmox leftovers, more that isn't one: a volume a guest uses by its path or over iscsi,
+  one its guest names under a second or a disabled storage id, one on a group nobody ticked
+  shared, the only copy of a disk on another node, an `unusedN` another guest runs off
+- proxmox node down: it lost its cores and ram after a few minutes, so every other guest
+  got dearer, and its own guests read as powered off. now the node and its guests stay as
+  last seen, the guests are `unknown` and never a `stopped-vm`, and their disks aren't
+  read as space nobody holds
+- proxmox: a day every node was off had no spend. the iron is paid for either way, so it is
+  billed now, with every guest off
+- proxmox: a storage or a node that doesn't answer for one pass stays as last seen, it made
+  every gib dearer for that pass. a node whose api hangs is left alone after a few reads,
+  one pass could take most of an hour
+- proxmox: two storage ids on one pool (an lvm-thin pool, a zfs pool, a ceph pool) counted
+  its space twice, in the storage rate and in the gaps. a disk on a disabled id is found
+  on the other one
+- proxmox: a disk pve gives no fill level for is billed at what its storage has in use at
+  most, and a stopped guest with one says "up to". a disk two guests share is billed once,
+  a physical disk or a raw lun is no storage of the pool
+- proxmox: a template linked clones live on and a node with ceph disks or replicas on it
+  are no findings any more
+- proxmox `unaccounted-storage`: it grew while a guest was locked by its backup, and when
+  the node with the replicas went down. it says whose snapshots may be part of it
+- proxmox: a plain lvm storage next to a thin pool in one volume group read the whole thin
+  pool as space no guest accounts for
+- proxmox ceph: an erasure-coded pool is sized by its `data-pool`. a ceph storage missing
+  from the storage list no longer stops the pass
+- proxmox 9.2: volumes the node report lists under their new types are read again
+- proxmox snapshots on an lvm volume chain are priced, they were $0
+- proxmox tls: a cluster set up before april 2026 has a ca python 3.13 and up refuse, so
+  the docker image couldn't connect even with the right `ca_bundle`. a ca you name is
+  accepted now, the chain and the host name are still checked
+- **a token could end up in the log.** one stored with a line break after it (`echo token |
+  base64` in a kubernetes secret) was refused with an error that quoted it: the line break
+  is dropped now. and a config or yaml error no longer quotes what you typed, it could be a
+  token or a webhook. if your log has either, make a new token
+- proxmox, pbs and pdm: a redirect is refused instead of followed with the token, and a
+  proxy's html page is a one-line error
+- `clont run` with a wrong token or a typo in the yaml says what is wrong and exits 1, no
+  traceback. `clont config check` counts on-prem sites and clusters too
+- pbs: a datastore in maintenance, or a list that times out, keeps its share of the card.
+  a namespace another site names is that site's, and billed once
+- `backup.password: ""` reads as not set. a pbs that won't list its namespaces is a warning
+
+### docs
+
+- [docs/setup-proxmox.md](docs/setup-proxmox.md): from a read-only token to the first
+  report, and how clont reads a cluster. a ready `values-proxmox.yaml` for the chart
+- the token's role and every call it is used for in [docs/iam.md](docs/iam.md)
+- the chart installs from `oci://ghcr.io/clont-app/charts/clont`, no checkout
+
 ## 0.7.0
 
 ### features

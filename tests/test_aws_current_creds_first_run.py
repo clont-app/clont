@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from clont.agent import bootstrap
 from clont.cli.app import app
 from clont.core import config as cfg
+from clont.core.errors import AuthError
 from clont.api.uplink import Batch
 from clont.providers.aws.provider import AWSProvider
 from clont.reporting.summary import render_report, render_text, summarize
@@ -95,7 +96,7 @@ def test_dead_yaml_account_is_still_fatal(monkeypatch):
 
     monkeypatch.setattr(AWSProvider, "authenticate", boom)
     config = cfg.Config(aws={"prod": {"role_arn": "arn:aws:iam::111111111111:role/x"}})
-    with pytest.raises(RuntimeError, match="no configured accounts"):
+    with pytest.raises(AuthError, match="no configured accounts"):
         bootstrap.build_agent(config)
 
 

@@ -724,7 +724,7 @@ def test_what_gc_lists_comes_off_the_unaccounted_gap():
     # 340 - 40 - 100: no gib priced twice
     assert float(gap.estimated_savings.amount) == pytest.approx(200 * STORAGE_RATE, abs=0.01)
     assert listed + float(gap.estimated_savings.amount) == pytest.approx(340 * STORAGE_RATE, abs=0.02)
-    assert "140 GiB is listed file by file in 2" in gap.summary
+    assert "140 GiB is listed file by file in 2 orphaned-vmdk / unregistered-vm " in gap.summary
     assert "logs, isos, other files" in gap.summary
     assert "cannot browse" not in gap.summary
 

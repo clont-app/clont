@@ -128,9 +128,12 @@ class OnPremCostCollector:
             store = part.store
             for group in store.groups:
                 share = part.groups.get(group.key)
-                if share is None or not backups.mine(group, config.namespaces):
+                whose = (group, config.namespaces, kept.elsewhere)
+                ours = backups.mine(*whose)
+                if share is None or not (ours or backups.unpaid(*whose)):
                     continue
-                found = placed.get(group.guest_uid or "")
+                # another cluster has a guest 100 too
+                found = placed.get(group.guest_uid or "") if ours else None
                 dims = {
                     "pool_kind": "backup",
                     "backup_server": kept.endpoint,
@@ -192,6 +195,8 @@ class OnPremCostCollector:
                         "groups": str(len(part.groups)),
                         "full_on": store.full_on.isoformat() if store.full_on else "",
                     }
+                    # its backups as last read, or none if they never were
+                    | ({"listed": "no"} if store.name in kept.blind else {})
                     | ({"source": source} if source else {}),
                 )
             )
@@ -237,7 +242,7 @@ class OnPremCostCollector:
             )
         if unreached:
             log.info(
-                "%s: %d day(s) before the rrd reaches have no spend: %s to %s",
+                "%s: %d day(s) before any node's rrd have no spend, %s to %s",
                 self._provider.alias,
                 len(unreached),
                 min(unreached),
@@ -587,6 +592,8 @@ def _promised_ratio(pool: Pool, result: dict) -> Decimal:
 def _state(vm) -> str:
     if vm.template:
         return "template"
+    if vm.node_down:
+        return "unknown"
     return "running" if vm.powered_on else "stopped"
 
 

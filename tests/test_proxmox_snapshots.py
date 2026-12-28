@@ -253,6 +253,90 @@ def test_ceph_disks_are_named_not_sized(fake):
     assert app.snapshot_unsized == ("ceph",)
 
 
+# --- lvm, every snapshot a volume of its own -----------------------------------------
+
+
+CHAIN = [
+    lv("vm-400-disk-0.qcow2", 10, vg="san", attr="-wi-ao----", pool=""),
+    lv("snap_vm-400-disk-0_weekly.qcow2", 10, vg="san", attr="-wi-ao----", pool=""),
+    lv("snap_vm-400-disk-0_nightly.qcow2", 10, vg="san", attr="-wi-------", pool=""),
+]
+
+
+def san_app(data, lvs=CHAIN):
+    """guest 400 on a shared lvm with snapshot-as-volume-chain, a full size lv a snapshot"""
+    san = {"storage": "san", "type": "lvm", "active": 1, "enabled": 1, "shared": 1,
+           "content": "images", "total": 500 * GIB, "used": 30 * GIB, "avail": 470 * GIB}
+    for node in ("pve-1", "pve-2"):
+        data[f"/nodes/{node}/storage"].append(dict(san))
+        data[f"/nodes/{node}/storage/san/content"] = []
+        data[f"/nodes/{node}/report"] = report([*_PVE_2_LVS, *lvs], [*PVE_2_ZFS, *ZFS_APP])
+    data["/storage"].append({"storage": "san", "type": "lvm", "vgname": "san", "shared": 1,
+                             "snapshot-as-volume-chain": 1})
+    config = {"name": "san-app", "cores": 1, "memory": "1024", "parent": "nightly",
+              "scsi0": "san:vm-400-disk-0.qcow2,size=10G", "digest": "s"}
+    data["/cluster/resources"].append(
+        {"id": "qemu/400", "type": "qemu", "vmid": 400, "name": "san-app", "node": "pve-2",
+         "status": "running", "maxcpu": 1, "maxmem": GIB, "maxdisk": 10 * GIB, "template": 0}
+    )
+    base = "/nodes/pve-2/qemu/400"
+    data[f"{base}/config"] = config
+    data[f"{base}/pending"] = pending(config)
+    data[f"{base}/snapshot"] = [
+        {"name": "weekly", "snaptime": OLD, "vmstate": 0},
+        {"name": "nightly", "snaptime": NEW, "vmstate": 0, "parent": "weekly"},
+        {"name": "current", "parent": "nightly", "running": 1},
+    ]
+    for name, when in (("weekly", OLD), ("nightly", NEW)):
+        data[f"{base}/snapshot/{name}/config"] = {
+            "name": "san-app", "scsi0": config["scsi0"], "snaptime": when}
+    data["/access/permissions"]["/vms/400"] = {"VM.Audit": 1}
+    return data
+
+
+def test_an_lvm_chain_gives_every_snapshot_its_own_volume(fake):
+    san_app(fake.data)
+    site, _ = browse(fake)
+    app = guest(site, "qemu/400")
+    assert {s.name: s.disk_gib for s in app.snapshots} == {"weekly": 10, "nightly": 10}
+    assert app.snapshot_gib == 20 and app.committed_gib == 10
+    # nothing left to guess, and no zfs space in it
+    assert app.snapshot_unsized == () and app.snapshot_disk_gib is None
+
+
+def test_deleting_the_old_one_of_an_lvm_chain_gives_back_one_volume(provider, fake):
+    san_app(fake.data)
+    row = snapshot_rec(provider, "san-app", onprem_snapshot_max_days=7)
+    assert "1 of 2 snapshot(s)" in row.summary and "holding ~10 GiB" in row.summary
+    assert "zfs, are shared" not in row.summary and "isn't priced" not in row.summary
+    assert row.estimated_savings.amount > 0
+
+
+def test_an_lvm_chain_s_volumes_are_not_the_storage_gap(fake):
+    san_app(fake.data)
+    site, _ = browse(fake)
+    san = next(ds for ds in site.datastores if ds.uid == "storage/san")
+    only = replace(site, datastores=(san,), pools=(
+        replace(site.pools[0], vms=(guest(site, "qemu/400"),)),))
+    # 30 GiB used: a 10 GiB disk and two snapshots of it
+    assert _unaccounted_gib(only, FinOpsTuning(
+        onprem_unaccounted_min_gib=1, onprem_unaccounted_min_pct=0), hypervisor="proxmox") is None
+
+
+def test_an_lvm_chain_volume_the_report_lacks_is_named(fake):
+    san_app(fake.data, CHAIN[:2])
+    site, _ = browse(fake)
+    app = guest(site, "qemu/400")
+    assert app.snapshot_unsized == ("san",) and app.snapshot_gib == 10
+
+
+def test_a_thin_lvm_snapshot_is_no_chain():
+    text = report([lv("snap_vm-200-disk-0_pre", 8, attr="Vri---tz-k", origin="vm-200-disk-0")])
+    thick = {"type": "lvm", "vgname": "pve"}
+    assert _report_snapshot_bytes(text, thick) == {}
+    assert _report_snapshot_bytes(text, {**thick, "type": "lvmthin", "thinpool": "data"}) == {}
+
+
 # --- the finding ---------------------------------------------------------------------
 
 
@@ -389,3 +473,60 @@ def test_a_small_ram_state_reads_in_mib():
     [f] = findings(vm)
     assert "(ram state ~1 MiB)" in f.summary
     assert "holding ~257 MiB" in f.summary
+
+
+# --- the gap, whatever the guest is up to ----------------------------------------------
+
+
+def big_chain(data):
+    """san-app's 500g disk and two snapshots of its full size on a lun of 3000"""
+    names = ("vm-400-disk-0", "snap_vm-400-disk-0_weekly", "snap_vm-400-disk-0_nightly")
+    san_app(data, [lv(f"{n}.qcow2", 500, vg="san", attr="-wi-ao----", pool="") for n in names])
+    for node in ("pve-1", "pve-2"):
+        for row in data[f"/nodes/{node}/storage"]:
+            if row["storage"] == "san":
+                row.update(total=3000 * GIB, used=1500 * GIB, avail=1500 * GIB)
+    base = "/nodes/pve-2/qemu/400"
+    for path in ("config", "snapshot/weekly/config", "snapshot/nightly/config"):
+        data[f"{base}/{path}"]["scsi0"] = "san:vm-400-disk-0.qcow2,size=500G"
+    data[f"{base}/pending"] = pending(data[f"{base}/config"])
+    # the guest on the offline node would take its storages out
+    data["/cluster/resources"] = [r for r in data["/cluster/resources"] if r["vmid"] != 103]
+
+
+def gap(**inventory):
+    provider = OnPremProvider("lab", site_config(usage_window_days=0, **inventory))
+    return next(r for r in recs(provider) if r.kind == "unaccounted-storage")
+
+
+@pytest.mark.parametrize("state", ["locked", "in a task", "a config unread", "browse off"])
+def test_snapshots_stay_out_of_the_gap_whatever_the_guest_does(fake, monkeypatch, state):
+    monkeypatch.setenv("PVE_TOKEN", SECRET)
+    big_chain(fake.data)
+    idle = gap().estimated_savings.amount
+    base = "/nodes/pve-2/qemu/400"
+    if state == "locked":
+        fake.data[f"{base}/config"]["lock"] = "backup"
+        fake.data[f"{base}/pending"] = pending(fake.data[f"{base}/config"])
+    elif state == "in a task":
+        fake.data["/nodes/pve-2/tasks"] = [
+            {"upid": "UPID:pve-2:1:1:1:vzdump:400:root@pam:", "type": "vzdump", "id": "400",
+             "status": "", "starttime": int(NOW) - 60, "node": "pve-2"}
+        ]
+    elif state == "a config unread":
+        del fake.data[f"{base}/snapshot/weekly/config"]
+    assert gap(browse=state != "browse off").estimated_savings.amount == idle
+
+
+def test_snapshots_nobody_sizes_are_said_next_to_the_gap(fake, monkeypatch):
+    # web-01's are on a thin pool, which doesn't say what they keep
+    monkeypatch.setenv("PVE_TOKEN", SECRET)
+    big_chain(fake.data)
+    said = gap().summary
+    assert "snapshots of web-01 may be part of it" in said and "san-app" not in said
+
+
+def test_a_chain_is_read_off_its_own_group():
+    text = report(CHAIN)
+    assert len(_report_snapshot_bytes(text, {"type": "lvm", "vgname": "san"})) == 2
+    assert _report_snapshot_bytes(text, {"type": "lvm", "vgname": "other"}) == {}
