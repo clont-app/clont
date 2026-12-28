@@ -19,7 +19,10 @@ from clont.reporting.summary import SummaryFormat, render, summarize
 # writing to a file usually means sending it to someone, so .txt gets the
 # shareable rendering; stdout stays the terse operator dump
 _BY_SUFFIX = {
-    ".json": SummaryFormat.JSON,    ".txt": SummaryFormat.REPORT,    ".md": SummaryFormat.MARKDOWN,    ".markdown": SummaryFormat.MARKDOWN,
+    ".json": SummaryFormat.JSON,
+    ".txt": SummaryFormat.REPORT,
+    ".md": SummaryFormat.MARKDOWN,
+    ".markdown": SummaryFormat.MARKDOWN,
 }
 
 
@@ -115,8 +118,9 @@ def run(
     fmt: str = typer.Option(
         None,
         "--format",
-        help="Summary format: json, text or report (default: from the output "
-        "extension - .json is json, .txt is report).",
+        help="Summary format: json, text, report or markdown (default: from "
+        "the output extension - .json is json, .txt is report, .md/.markdown "
+        "is markdown).",
     ),
     fail_on_critical: bool = typer.Option(
         False,

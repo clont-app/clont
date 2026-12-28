@@ -289,6 +289,7 @@ clont run --summary out --format json  # extension picks the format; this wins
 |---|---|---|
 | `text` | `-`, any other extension | you, right after the run — just counts |
 | `report` | `.txt` | the person you're sending it to |
+| `markdown` | `.md`, `.markdown` | a pr comment or wiki page |
 | `json` | `.json` | scripts, dashboards |
 
 the summary lists accounts scanned, how much was collected, events by severity

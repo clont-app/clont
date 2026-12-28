@@ -279,9 +279,26 @@ def test_markdown_report_has_tables_and_footer() -> None:
 
 
 def test_markdown_escapes_pipes_and_newlines_from_the_account() -> None:
-    out = render(summarize(Batch(errors=["boom | pipe\nnext"])), SummaryFormat.MARKDOWN)
+    out = render(
+        summarize(Batch(errors=["<urlopen error timed out> | ![x](y) `code`\nnext"])),
+        SummaryFormat.MARKDOWN,
+    )
     assert "did not complete" in out
-    assert "boom \\| pipe next" in out
+    assert "\\<urlopen error timed out> \\| \\!\\[x](y) \\`code\\` next" in out
+
+
+def test_markdown_finding_examples_follow_the_table() -> None:
+    batch = Batch(recommendations=[
+        _rec("idle_nat", "nat-1", "97.20"),
+        _rec("waste", "eip-1", "3.60"),
+    ])
+    lines = render(summarize(batch), SummaryFormat.MARKDOWN).splitlines()
+    header = lines.index("| Monthly | Count | Finding | Service |")
+    assert lines[header + 2].startswith("| $97.20 | 1 | idle_nat |")
+    assert lines[header + 3].startswith("| $3.60 | 1 | waste |")
+    assert lines.index("Examples:") > header + 3
+    assert any(line.startswith("- idle_nat: `nat-1`") for line in lines)
+    assert any(line.startswith("- waste: `eip-1`") for line in lines)
 
 
 def test_markdown_no_accounts_is_not_a_clean_bill() -> None:

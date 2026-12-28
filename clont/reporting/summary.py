@@ -384,7 +384,10 @@ def render_report(summary: ScanSummary) -> str:
 def _md_cell(value: object) -> str:
     # Resource ids and error text come from the scanned account, so keep them
     # from breaking out of a table cell or starting a new markdown block.
-    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    for char in ("\\", "|", "<", "[", "!", "`"):
+        text = text.replace(char, f"\\{char}")
+    return text
 
 
 def render_markdown(summary: ScanSummary) -> str:
@@ -424,15 +427,23 @@ def render_markdown(summary: ScanSummary) -> str:
                 f"| {_money(finding.amount, finding.currency)} | {finding.count} "
                 f"| {_md_cell(finding.kind)} | {_md_cell(finding.service)} |"
             )
-            for example in finding.examples:
+        examples = [
+            (finding, example)
+            for finding in summary.findings
+            for example in finding.examples
+        ]
+        if examples:
+            lines += ["", "Examples:", ""]
+            for finding, example in examples:
                 region = f" [{_md_cell(example.region)}]" if example.region else ""
                 lines.append(
-                    f"- `{_md_cell(example.resource_id).replace('`', '')}`{region} - "
+                    f"- {_md_cell(finding.kind)}: `{_md_cell(example.resource_id)}`{region} - "
                     f"{_money(example.amount, finding.currency)}/mo {_md_cell(example.summary)}"
                 )
-            hidden = finding.count - len(finding.examples)
-            if hidden > 0:
-                lines.append(f"- ... and {hidden} more")
+            for finding in summary.findings:
+                hidden = finding.count - len(finding.examples)
+                if hidden > 0:
+                    lines.append(f"- {_md_cell(finding.kind)}: ... and {hidden} more")
     if summary.top_spend:
         lines += ["", "## Top spend this window", "", "| Amount | Service |", "| ---: | --- |"]
         lines += [
