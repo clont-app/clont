@@ -323,6 +323,9 @@ def test_a_scan_that_broke_off_with_a_finding_worth_nothing_says_both():
     assert "nothing to report" not in text
 
 
+# --- markdown ----------------------------------------------------------------
+
+
 def test_markdown_report_has_tables_and_footer() -> None:
     out = render(summarize(_batch(), accounts=["prod"]), SummaryFormat.MARKDOWN)
     assert out.startswith("# Cloud waste report")
@@ -367,3 +370,40 @@ def test_md_suffix_and_explicit_format_resolve_to_markdown() -> None:
     assert _resolve_format(None, "out.md") is SummaryFormat.MARKDOWN
     assert _resolve_format(None, "out.markdown") is SummaryFormat.MARKDOWN
     assert _resolve_format("markdown", "-") is SummaryFormat.MARKDOWN
+
+
+@pytest.mark.parametrize(
+    ("name", "span"),
+    [
+        # a datastore path. a code span shows a backslash as one
+        ("[san-01] old/old.vmdk", "`[san-01] old/old.vmdk`"),
+        ("a|b", "`a|b`"),
+        ("a`b", "``a`b``"),
+        ("`b`", "`` `b` ``"),
+        ("a\nb", "`a b`"),
+    ],
+)
+def test_a_markdown_id_is_shown_as_it_is(name, span) -> None:
+    out = render(summarize(Batch(recommendations=[_rec("waste", name, "1.00")])),
+                 SummaryFormat.MARKDOWN)
+    assert f"- waste: {span}" in out
+
+
+def _both(batch, **kwargs) -> tuple[str, str]:
+    s = summarize(batch, accounts=["a"], **kwargs)
+    return render(s, SummaryFormat.REPORT), render(s, SummaryFormat.MARKDOWN)
+
+
+@pytest.mark.parametrize("clouds", [[], ["aws"], ["onprem"], ["aws", "onprem"]])
+def test_markdown_talks_about_what_the_report_does(clouds) -> None:
+    text, md = (" ".join(out.lower().split()) for out in _both(Batch(), clouds=clouds))
+    for words in ("cloud waste report", "on-demand list prices", "the site's rate card"):
+        assert (words in text) is (words in md), words
+
+
+def test_markdown_never_says_nothing_is_money_wasted() -> None:
+    free = [_rec("old-vm-snapshot", "web", "0.00")]
+    _, md = _both(Batch(recommendations=free))
+    assert "wasting" not in md and "No recoverable waste found in this scan." in md
+    _, md = _both(Batch(recommendations=free, errors=["cost: x"]))
+    assert "No recoverable waste found - this scan did not complete." in md

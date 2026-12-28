@@ -15,6 +15,7 @@ cross-currency total.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -304,39 +305,64 @@ def _size(guest: GuestSpend) -> str:
     return ", ".join(parts)
 
 
-def _guest_lines(costs: GuestCosts, limit: int) -> list[str]:
-    """one line a guest, then what the same bill pays for beside them"""
-    shown = costs.guests[:limit]
+def _guest_rows(
+    costs: GuestCosts, limit: int
+) -> tuple[list[tuple[GuestSpend, str]], list[tuple[Decimal, str]]]:
+    """the guests to show, each with the cluster it names, and what the same bill pays for
+    beside them"""
+    clusters = {(g.account, g.cluster) for g in costs.guests}
+    # two standalone nodes are both called `pve`
+    twins = len({cluster for _, cluster in clusters}) < len(clusters)
+    shown = []
+    for guest in costs.guests[:limit]:
+        cluster = f"{guest.account}/{guest.cluster}" if twins else guest.cluster
+        # a name is enough while there is one cluster
+        shown.append((guest, cluster if len(clusters) > 1 else ""))
     beside = [
         (costs.other_backups, "backups of hosts and of guests that are gone"),
         (costs.free, "free capacity, paid for all the same"),
         (-costs.over, "overcommit, the guests reserve more than there is"),
     ]
-    amounts = (costs.total, shown[0].amount, *(amount for amount, _ in beside))
+    rest = [(amount, what) for amount, what in beside if amount]
+    if hidden := costs.guests[limit:]:
+        cut = sum((g.amount for g in hidden), Decimal(0))
+        rest.insert(0, (cut, f"{len(hidden)} more, all of them in --summary x.json"))
+    return shown, [*rest, (costs.total, "all together")]
+
+
+def _guest_lines(costs: GuestCosts, limit: int) -> list[str]:
+    """one line a guest, then the rest of the bill"""
+    shown, rest = _guest_rows(costs, limit)
+    amounts = (shown[0][0].amount, *(amount for amount, _ in rest))
     pad = max(len(_money(a, costs.currency)) for a in amounts)
-    wide = max(len(g.name) for g in shown)
-    ids = max(len(g.number or "") for g in shown)
-    # a name is enough while there is one cluster
-    clusters = {(g.account, g.cluster) for g in costs.guests}
-    # two standalone nodes are both called `pve`
-    twins = len({cluster for _, cluster in clusters}) < len(clusters)
+    wide = max(len(g.name) for g, _ in shown)
+    ids = max(len(g.number or "") for g, _ in shown)
     lines = []
-    for guest in shown:
+    for guest, cluster in shown:
         number = f"{guest.number or '':<{ids}}  " if ids else ""
-        cluster = f"{guest.account}/{guest.cluster}" if twins else guest.cluster
-        where = f"[{cluster}]  " if len(clusters) > 1 else ""
+        where = f"[{cluster}]  " if cluster else ""
         lines.append(
             f"  {_money(guest.amount, guest.currency).rjust(pad)}   "
             f"{number}{guest.name:<{wide}}  {where}{_size(guest)}"
         )
-    if hidden := costs.guests[limit:]:
-        rest = _money(sum((g.amount for g in hidden), Decimal(0)), costs.currency)
-        lines.append(f"  {rest.rjust(pad)}   {len(hidden)} more, all of them in --summary x.json")
-    lines += [
-        f"  {_money(amount, costs.currency).rjust(pad)}   {what}" for amount, what in beside if amount
-    ]
-    lines.append(f"  {_money(costs.total, costs.currency).rjust(pad)}   all together")
-    return lines
+    return lines + [f"  {_money(a, costs.currency).rjust(pad)}   {what}" for a, what in rest]
+
+
+def _priced(summary: ScanSummary) -> tuple[bool, bool]:
+    """whose prices are in it: a cloud's list, the site's own card"""
+    own_iron = str(Cloud.ONPREM) in summary.clouds
+    return str(Cloud.AWS) in summary.clouds or not own_iron, own_iron
+
+
+def _nothing_wasted(summary: ScanSummary) -> str:
+    """the headline when there is no money in it"""
+    if summary.errors:
+        # "no waste found" would read as an all-clear; the scan never ran
+        nothing = "no recoverable waste found" if summary.recommendations else "nothing to report"
+        return f"{nothing} - this scan did not complete"
+    if not summary.accounts:
+        return "no accounts configured - nothing was scanned"
+    return "no recoverable waste found in this scan"
 
 
 def _heading(title: str) -> list[str]:
@@ -352,8 +378,7 @@ def render_report(summary: ScanSummary) -> str:
     when = summary.generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     accounts = ", ".join(summary.accounts) or "none"
 
-    own_iron = str(Cloud.ONPREM) in summary.clouds
-    listed = str(Cloud.AWS) in summary.clouds or not own_iron
+    listed, own_iron = _priced(summary)
 
     lines = [_RULE, " CLOUD WASTE REPORT" if listed else " WASTE REPORT", _RULE, ""]
 
@@ -364,14 +389,8 @@ def render_report(summary: ScanSummary) -> str:
             lines.append(
                 f"    {_money(total.amount * MONTHS_PER_YEAR, total.currency)} / year"
             )
-    elif summary.errors:
-        # "no waste found" would read as an all-clear; the scan never ran
-        nothing = "no recoverable waste found" if summary.recommendations else "nothing to report"
-        lines.append(f"  {nothing} - this scan did not complete")
-    elif not summary.accounts:
-        lines.append("  no accounts configured - nothing was scanned")
     else:
-        lines.append("  no recoverable waste found in this scan")
+        lines.append(f"  {_nothing_wasted(summary)}")
 
     lines += [
         "",
@@ -462,34 +481,53 @@ def render_report(summary: ScanSummary) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _md_code(value: object) -> str:
+    """a code span. markdown has no escapes in one, a backtick takes a longer fence"""
+    text = " ".join(str(value).split())
+    fence = "`" * (max((len(run) for run in re.findall("`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
 
 def _md_cell(value: object) -> str:
-    # Resource ids and error text come from the scanned account, so keep them
-    # from breaking out of a table cell or starting a new markdown block.
+    # ids and error text come from the scanned account, they must not break out of a
+    # table cell or start a markdown block of their own
     text = str(value).replace("\r", " ").replace("\n", " ")
     for char in ("\\", "|", "<", "[", "!", "`"):
         text = text.replace(char, f"\\{char}")
     return text
 
 
+def _md_guests(costs: GuestCosts) -> list[str]:
+    shown, rest = _guest_rows(costs, REPORT_GUEST_LIMIT)
+    lines = ["| Monthly | Guest | Cluster | Size |", "| ---: | --- | --- | --- |"]
+    for guest, cluster in shown:
+        name = f"{guest.number} {guest.name}" if guest.number else guest.name
+        lines.append(
+            f"| {_money(guest.amount, guest.currency)} | {_md_cell(name)} "
+            f"| {_md_cell(cluster or guest.cluster)} | {_size(guest)} |"
+        )
+    *beside, (total, all_together) = rest
+    lines += [f"| {_money(a, costs.currency)} | {what} | | |" for a, what in beside]
+    return [*lines, f"| **{_money(total, costs.currency)}** | **{all_together}** | | |"]
+
+
 def render_markdown(summary: ScanSummary) -> str:
     """`render_report` as markdown, for `--summary out.md` / PR comments."""
     when = summary.generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     accounts = ", ".join(_md_cell(a) for a in summary.accounts) or "none"
-    lines = ["# Cloud waste report", ""]
-    if summary.estimated_savings:
+    listed, own_iron = _priced(summary)
+    lines = ["# Cloud waste report" if listed else "# Waste report", ""]
+    if any(total.amount for total in summary.estimated_savings):
         lines.append("You're wasting:")
         for total in summary.estimated_savings:
             lines.append(
                 f"- **{_money(total.amount, total.currency)} / month** "
                 f"({_money(total.amount * MONTHS_PER_YEAR, total.currency)} / year)"
             )
-    elif summary.errors:
-        lines.append("Nothing to report - this scan did not complete.")
-    elif not summary.accounts:
-        lines.append("No accounts configured - nothing was scanned.")
     else:
-        lines.append("No recoverable waste found in this scan.")
+        nothing = _nothing_wasted(summary)
+        lines.append(f"{nothing[0].upper()}{nothing[1:]}.")
     lines += [
         "",
         f"{summary.recommendations} finding(s) across {len(summary.accounts)} "
@@ -519,13 +557,16 @@ def render_markdown(summary: ScanSummary) -> str:
             for finding, example in examples:
                 region = f" [{_md_cell(example.region)}]" if example.region else ""
                 lines.append(
-                    f"- {_md_cell(finding.kind)}: `{_md_cell(example.resource_id)}`{region} - "
+                    f"- {_md_cell(finding.kind)}: {_md_code(example.resource_id)}{region} - "
                     f"{_money(example.amount, finding.currency)}/mo {_md_cell(example.summary)}"
                 )
             for finding in summary.findings:
                 hidden = finding.count - len(finding.examples)
                 if hidden > 0:
                     lines.append(f"- {_md_cell(finding.kind)}: ... and {hidden} more")
+    if summary.guest_costs.guests:
+        lines += ["", "## What each VM and container costs a month", ""]
+        lines += _md_guests(summary.guest_costs)
     if summary.top_spend:
         lines += ["", "## Top spend this window", "", "| Amount | Service |", "| ---: | --- |"]
         lines += [
@@ -542,12 +583,17 @@ def render_markdown(summary: ScanSummary) -> str:
     if summary.errors:
         lines += ["", "## Collector errors", ""]
         lines += [f"- {_md_cell(e)}" for e in summary.errors]
-    lines += [
-        "",
-        "---",
-        "Estimates use public on-demand list prices over this scan's window; "
-        "real savings depend on commitments and negotiated rates.",
-    ]
+    lines += ["", "---", ""]
+    if listed:
+        lines.append(
+            "Estimates use public on-demand list prices over this scan's window; "
+            "real savings depend on commitments and negotiated rates."
+        )
+    if own_iron:
+        lines.append(
+            "VMs and containers are priced off the site's rate card. What they give back is "
+            "capacity, it is money once you buy less iron for it."
+        )
     if summary.approximate_pricing:
         lines.append(
             f"Some rates are {pricing.BASE_REGION} approximations, not the resource's region."

@@ -158,6 +158,29 @@ def test_the_report_has_a_line_a_guest():
     ]
 
 
+def test_markdown_has_the_same_guests_in_a_table():
+    records = [
+        vm("web|01", "qemu/100", "49"), vm("dns", "vm-7", "3", cluster="far"),
+        record("headroom", headroom_monthly="-40"),
+        record("headroom", cluster="far", headroom_monthly="6"),
+    ]
+    part = report(*records, fmt=SummaryFormat.MARKDOWN).split("costs a month\n\n")[1]
+    assert part.split("\n\n")[0].splitlines() == [
+        "| Monthly | Guest | Cluster | Size |",
+        "| ---: | --- | --- | --- |",
+        "| $49.00 | vm 100 web\\|01 | lab | 2 vcpu, 4 GiB ram, 32 GiB disk |",
+        "| $3.00 | dns | far | 2 vcpu, 4 GiB ram, 32 GiB disk |",
+        "| $6.00 | free capacity, paid for all the same | | |",
+        "| -$40.00 | overcommit, the guests reserve more than there is | | |",
+        "| **$18.00** | **all together** | | |",
+    ]
+    many = [vm(f"g{n:03}", f"qemu/{n}", "2") for n in range(REPORT_GUEST_LIMIT + 3)]
+    assert "| $6.00 | 3 more, all of them in --summary x.json | | |" in report(
+        *many, fmt=SummaryFormat.MARKDOWN
+    )
+    assert "costs a month" not in report(fmt=SummaryFormat.MARKDOWN)
+
+
 def test_two_clusters_of_one_name_are_told_apart_by_the_site():
     # a standalone node is called `pve` unless someone named it
     text = report(

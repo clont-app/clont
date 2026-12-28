@@ -1,5 +1,12 @@
 # changelog
 
+## unreleased
+
+### features
+
+- `--summary x.md` or `--format markdown`: the report as markdown, for a pr comment or a wiki
+  page (thanks @dantebo3010)
+
 ## 0.7.2
 
 ### features
