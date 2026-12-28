@@ -236,8 +236,8 @@ def test_run_once_summary_with_only_env(env, logins):
     assert "note: vcenter priced with default rate-card prices" in out
     assert PASSWORD not in out
     assert logins, "never logged in to the vcenter"
-    # first run still leaves a starter yaml behind, with no onprem in it
-    assert "onprem:\n" not in (env / "clont.yaml").read_text()
+    assert "docs/setup-onprem.md#3-write-the-rate-card" in out
+    assert not (env / "clont.yaml").exists()
 
 
 def test_report_rendering_carries_the_default_note(env, logins, tmp_path):

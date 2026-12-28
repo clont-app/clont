@@ -191,8 +191,47 @@ def test_run_once_summary_with_only_env(env, logins):
     assert "recommendations=0" not in out
     assert SECRET not in out
     assert logins, "never logged in to the cluster"
-    # first run still leaves a starter yaml behind, with no onprem in it
-    assert "onprem:\n" not in (env / "clont.yaml").read_text()
+    # it says how to get real numbers, and leaves no file of comments behind
+    assert "docs/setup-proxmox.md#3-write-the-rate-card" in out
+    assert not (env / "clont.yaml").exists()
+
+
+def _logged(caplog):
+    return [r for r in caplog.records if r.name.startswith("clont")]
+
+
+def test_a_scan_says_what_matters_and_not_how_it_went(env, logins, caplog):
+    result = CliRunner().invoke(app, ["run", "--summary", "-"])
+    assert result.exit_code == 0, result.output
+    said = _logged(caplog)
+    assert [r for r in said if r.levelno < logging.WARNING] == []
+    # aws was never asked for, so it has nothing to say
+    assert "cloudwatch" not in caplog.text.lower()
+
+    caplog.clear()
+    result = CliRunner().invoke(app, ["run", "--summary", "-", "-v"])
+    assert result.exit_code == 0, result.output
+    assert [r for r in _logged(caplog) if r.levelno == logging.INFO]
+
+
+def test_the_report_of_a_proxmox_scan_has_no_cloud_words(env, logins, tmp_path):
+    out = tmp_path / "report.txt"
+    result = CliRunner().invoke(app, ["run", "--summary", str(out)])
+    assert result.exit_code == 0, result.output
+    text = out.read_text()
+    assert " WASTE REPORT" in text and "CLOUD WASTE" not in text
+    assert "on-demand list prices" not in text and "us-east-1" not in text
+    assert "priced off the site's rate card" in text
+
+
+def test_the_report_has_every_guest_with_its_month(env, logins, tmp_path):
+    out = tmp_path / "report.txt"
+    result = CliRunner().invoke(app, ["run", "--summary", str(out)])
+    assert result.exit_code == 0, result.output
+    text = out.read_text()
+    part = text.split("WHAT EACH VM AND CONTAINER COSTS A MONTH")[1].split("TOP SPEND")[0]
+    for guest in demo.GUESTS:
+        assert f" {guest.vmid} " in part and guest.name in part
 
 
 def test_report_names_the_proxmox_findings(env, logins, tmp_path):

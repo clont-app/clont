@@ -552,6 +552,21 @@ log_level: info             # daemon log verbosity: debug|info|warning|error|cri
 #     members:                   # payer only: discover the org and assume this role in each
 #       role_name: clont-readonly
 
+# Your own iron, proxmox or vmware, read-only as well. The guide for each:
+# docs/setup-proxmox.md, docs/setup-onprem.md
+# onprem:
+#   lab:
+#     inventory:
+#       kind: proxmox              # or vsphere
+#       endpoint: pve-1.lab.local  # host only, any node of the cluster
+#       username: clont@pve!ro     # the token's id. its user holds PVEAuditor, nothing more
+#       password_env: LAB_PVE_TOKEN      # the variable that holds the token's secret
+#       ca_bundle: /etc/clont/pve-root-ca.pem   # a copy of the node's /etc/pve/pve-root-ca.pem
+#     rate_card:                   # what the cluster costs you a month
+#       hardware_capex: 24000      # spread over lifetime_months
+#       lifetime_months: 60
+#       power_and_cooling: 120
+
 # FinOps: spend-event thresholds + idle/stale recommendation tuning.
 # finops:
 #   spend_baseline_days: 28        # trailing window (~4 wks) for same-weekday spike baseline
@@ -642,6 +657,9 @@ def ensure() -> Path:
     """
     path = config_path()
     if path.is_file():
+        return path
+    if any(os.environ.get(host_env, "").strip() for _, host_env, _ in _ENV_SITES):
+        # the env is the config, a file of commented out lines only raises questions
         return path
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

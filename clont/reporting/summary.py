@@ -24,6 +24,7 @@ from enum import StrEnum
 from clont import __version__
 from clont.api.serialize import to_jsonable
 from clont.api.uplink import Batch
+from clont.core.models import Cloud
 from clont.events.models import EventSeverity
 from clont.finops.aws import pricing
 from clont.monitoring.models import HealthStatus
@@ -87,6 +88,8 @@ class ScanSummary:
     generated_at: datetime
     version: str
     accounts: list[str] = field(default_factory=list)
+    # whose prices these are, `aws` and `onprem`. empty when the caller didn't say
+    clouds: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
     metrics: int = 0
     costs: int = 0
@@ -119,6 +122,7 @@ def summarize(
     batch: Batch,
     *,
     accounts: list[str] | None = None,
+    clouds: list[str] | None = None,
     duration_seconds: float = 0.0,
     generated_at: datetime | None = None,
     default_card_sites: list[str] | None = None,
@@ -132,7 +136,8 @@ def summarize(
     savings: dict[str, Decimal] = defaultdict(Decimal)
     for rec in batch.recommendations:
         savings[rec.estimated_savings.currency] += rec.estimated_savings.amount
-    approximate = any(r.approximate for r in batch.recommendations)
+    # own iron has no region to be off by
+    approximate = any(r.approximate and r.cloud != Cloud.ONPREM for r in batch.recommendations)
 
     grouped: dict[tuple[str, str, str], list] = defaultdict(list)
     for rec in batch.recommendations:
@@ -171,6 +176,7 @@ def summarize(
         generated_at=generated_at or datetime.now(UTC),
         version=__version__,
         accounts=list(accounts or []),
+        clouds=list(clouds or []),
         duration_seconds=round(duration_seconds, 3),
         metrics=len(batch.metrics),
         costs=len(batch.costs),
@@ -336,7 +342,10 @@ def render_report(summary: ScanSummary) -> str:
     when = summary.generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     accounts = ", ".join(summary.accounts) or "none"
 
-    lines = [_RULE, " CLOUD WASTE REPORT", _RULE, ""]
+    own_iron = str(Cloud.ONPREM) in summary.clouds
+    listed = str(Cloud.AWS) in summary.clouds or not own_iron
+
+    lines = [_RULE, " CLOUD WASTE REPORT" if listed else " WASTE REPORT", _RULE, ""]
 
     if summary.estimated_savings:
         lines.append("  you're wasting")
@@ -415,14 +424,19 @@ def render_report(summary: ScanSummary) -> str:
         lines += _heading("collector errors")
         lines += [f"  {e}" for e in summary.errors]
 
-    lines += [
-        "",
-        _THIN,
-        "  estimates use public on-demand list prices over this scan's window;",
-        "  real savings depend on commitments and negotiated rates.",
-    ]
+    lines += ["", _THIN]
+    if listed:
+        lines += [
+            "  estimates use public on-demand list prices over this scan's window;",
+            "  real savings depend on commitments and negotiated rates.",
+        ]
     if summary.approximate_pricing:
         lines.append(f"  some rates are {pricing.BASE_REGION} approximations, not the resource's region.")
+    if own_iron:
+        lines += [
+            "  vms and containers are priced off the site's rate card. what they give",
+            "  back is capacity, it is money once you buy less iron for it.",
+        ]
     if summary.default_card_sites:
         lines.append(f"  {', '.join(summary.default_card_sites)}: default rate-card prices, not your")
         lines.append("  real costs - write a rate_card in clont.yaml for real numbers.")

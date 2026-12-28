@@ -6,6 +6,7 @@ Wiring only — `build_agent` is stubbed, so no cloud auth and no network.
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 from typer.testing import CliRunner
@@ -191,3 +192,32 @@ def test_collector_errors_surface_in_summary(agent_for, tmp_path):
     assert json.loads(out.read_text())["errors"] == [
         "finops CostExplorerCollector collect failed: AccessDenied"
     ]
+
+
+# --- how loud ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("wanted", "args", "level"),
+    [
+        ("info", ["--summary", "-"], logging.WARNING),
+        ("info", ["--summary", "-", "--verbose"], logging.INFO),
+        # asked for in the config
+        ("debug", ["--summary", "-"], logging.DEBUG),
+        ("error", ["--summary", "-"], logging.ERROR),
+        # a cron job's log is all it leaves
+        ("info", ["--once"], logging.INFO),
+    ],
+)
+def test_a_scan_is_quiet_unless_asked(agent_for, tmp_path, wanted, args, level):
+    agent_for()
+    with (tmp_path / "clont.yaml").open("a") as config:
+        config.write(f"log_level: {wanted}\n")
+    root = logging.getLogger()
+    before = root.level
+    try:
+        result = runner.invoke(app, ["run", *args])
+        assert result.exit_code == 0, result.output
+        assert root.level == level
+    finally:
+        root.setLevel(before)

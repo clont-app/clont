@@ -1,6 +1,8 @@
 """`clont run` - start the agent (or run one cycle and summarize it)."""
 
 from __future__ import annotations
+
+import logging
 import os
 import time
 from datetime import UTC, datetime
@@ -13,7 +15,8 @@ from clont.agent.runner import Agent
 from clont.core import config as cfg
 from clont.core.errors import ClontError
 from clont.core.logging import configure, resolve_level, set_level
-from clont.reporting.summary import SummaryFormat, render, summarize
+from clont.core.models import Cloud
+from clont.reporting.summary import REPO_URL, SummaryFormat, render, summarize
 
 
 # writing to a file usually means sending it to someone, so .txt gets the
@@ -34,6 +37,10 @@ def _resolve_format(fmt: str | None, output: str) -> SummaryFormat:
 
 
 DEFAULT_CARD_NOTE = "default rate-card prices, not your real costs"
+_CARD_GUIDES = {
+    "proxmox": "docs/setup-proxmox.md#3-write-the-rate-card",
+    "vsphere": "docs/setup-onprem.md#3-write-the-rate-card",
+}
 CURRENT_CREDS_NOTE = "current aws credentials, no role"
 
 
@@ -63,14 +70,26 @@ def _accounts(settings: cfg.Config, live: set[str] | None = None) -> list[str]:
     return [*aws, *onprem]
 
 
-def _agent() -> tuple[cfg.Config, Agent]:
+def _clouds(settings: cfg.Config) -> list[str]:
+    there = ((Cloud.AWS, settings.aws), (Cloud.ONPREM, settings.onprem))
+    return [str(cloud) for cloud, configured in there if configured]
+
+
+def _card_guides(settings: cfg.Config, sites: list[str]) -> str:
+    """where writing a rate card is explained, for the kinds of site that need one"""
+    kinds = {settings.onprem[alias].inventory.kind for alias in sites}
+    return " and ".join(f"{REPO_URL}/blob/master/{_CARD_GUIDES[kind]}" for kind in sorted(kinds))
+
+
+def _agent(quiet: bool = False) -> tuple[cfg.Config, Agent]:
     """the config and the agent it makes, or one line on why there is none"""
     try:
         settings = cfg.load()
     except Exception as exc:  # noqa: BLE001 - the same words `config check` has for it
         typer.echo(f"config invalid: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    set_level(resolve_level(settings.log_level))
+    level = resolve_level(settings.log_level)
+    set_level(max(level, logging.WARNING) if quiet and level > logging.DEBUG else level)
     try:
         return settings, build_agent(settings)
     except ClontError as exc:
@@ -121,13 +140,18 @@ def run(
         "--fail-on-critical",
         help="With --summary, exit 2 if the cycle produced a critical event.",
     ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="With --summary, show clont's own log too."
+    ),
 ) -> None:
     """Collect from read-only cloud providers, detect events, dispatch to channels."""
-    configure()
+    # a scan someone waits for: the report is the output, the log only when it's a problem
+    quiet = bool(summary) and not verbose
+    configure(logging.WARNING if quiet else logging.INFO)
     if config:
         os.environ["CLONT_CONFIG"] = config
     cfg.ensure()                      # write a default config on first run
-    settings, agent = _agent()
+    settings, agent = _agent(quiet)
 
     if summary:
         summary_format = _resolve_format(fmt, summary)   # validate before collecting
@@ -140,6 +164,7 @@ def run(
         report = summarize(
             batch,
             accounts=_accounts(settings, _live(agent)),
+            clouds=_clouds(settings),
             duration_seconds=time.monotonic() - started,
             generated_at=generated_at,
             default_card_sites=defaulted,
@@ -151,8 +176,8 @@ def run(
         if defaulted:
             # stderr, so a piped summary stays clean
             typer.echo(
-                f"note: {', '.join(defaulted)} priced with {DEFAULT_CARD_NOTE}; "
-                "write a rate_card in clont.yaml for real numbers",
+                f"note: {', '.join(defaulted)} priced with {DEFAULT_CARD_NOTE}. for real "
+                f"numbers write a clont.yaml with a rate_card: {_card_guides(settings, defaulted)}",
                 err=True,
             )
         if summary != "-":

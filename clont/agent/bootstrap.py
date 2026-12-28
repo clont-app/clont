@@ -425,7 +425,8 @@ def build_agent(config: Config) -> Agent:
         cpu_credit_min_balance=config.monitoring.cpu_credit_min_balance,
         swap_usage_max_mb=config.monitoring.swap_usage_max_mb,
         disk_full_forecast_days=config.monitoring.disk_full_forecast_days,
-        metrics=_build_metrics_policy(config.monitoring.metrics),
+        # only aws has these, a proxmox or vmware user never opted out of anything
+        metrics=_build_metrics_policy(config.monitoring.metrics) if config.aws else None,
         metrics_interval_seconds=config.monitoring.metrics.collect_every_seconds,
         collect_interval_seconds=config.finops.collect_interval_seconds,
         recommend_interval_seconds=config.finops.recommend_interval_seconds,

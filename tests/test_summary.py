@@ -10,6 +10,8 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+
 from clont.api.uplink import Batch
 from clont.core.models import Cloud, CloudResource, Money, Period
 from clont.events.models import Event, EventSeverity
@@ -265,3 +267,42 @@ def test_text_and_report_link_the_repo():
     s = summarize(_batch())
     for out in (render_text(s), render_report(s)):
         assert "made with clont - https://github.com/clont-app/clont" in out
+
+
+# --- words by what was scanned -----------------------------------------------
+
+
+def _title(**kwargs):
+    return render_report(summarize(Batch(), accounts=["a"], **kwargs))
+
+
+def test_own_iron_alone_has_no_cloud_words():
+    text = _title(clouds=["onprem"])
+    assert " WASTE REPORT" in text and "CLOUD" not in text
+    assert "on-demand" not in text and "rate card" in text
+
+
+@pytest.mark.parametrize("clouds", [None, [], ["aws"]])
+def test_aws_or_nobody_said_reads_as_it_did(clouds):
+    text = _title(clouds=clouds)
+    assert "CLOUD WASTE REPORT" in text and "on-demand list prices" in text
+    assert "rate card" not in text
+
+
+def test_both_say_both():
+    text = _title(clouds=["aws", "onprem"])
+    assert "CLOUD WASTE REPORT" in text
+    assert "on-demand list prices" in text and "rate card" in text
+
+
+def test_only_a_cloud_price_can_be_another_regions():
+    def approximate(cloud):
+        rec = Recommendation(
+            cloud=str(cloud), service="waste",
+            resource=CloudResource(cloud=cloud, service="waste", resource_id="x"),
+            summary="s", estimated_savings=Money(amount=Decimal(1), currency="USD"),
+            approximate=True,
+        )
+        return summarize(Batch(recommendations=[rec])).approximate_pricing
+
+    assert approximate(Cloud.AWS) and not approximate(Cloud.ONPREM)

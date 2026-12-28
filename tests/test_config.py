@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from clont.agent.bootstrap import build_agent
+from clont.core import config as cfg
 from clont.core.config import Config
 from clont.core.errors import ConfigError
 
@@ -279,3 +281,23 @@ def test_a_yaml_error_says_where_and_not_what(tmp_path, monkeypatch, line):
         _load(tmp_path, monkeypatch, f"onprem:\n  lab:\n    inventory:\n      {line}\n")
     assert "5f0c" not in str(err.value) and "secret" not in str(err.value)
     assert "clont.yaml: line " in str(err.value) and "quotes" in str(err.value)
+
+
+def test_the_starter_file_shows_a_proxmox_site_that_loads():
+    text = cfg.DEFAULT_CONFIG_YAML
+    block = text[text.index("# onprem:"):text.index("# FinOps:")]
+    sites = yaml.safe_load("\n".join(line[2:] for line in block.splitlines()))["onprem"]
+    config = Config(onprem=sites)
+    assert config.onprem["lab"].inventory.kind == "proxmox"
+    # nothing in it is on until somebody uncomments it
+    assert "onprem" not in yaml.safe_load(text)
+
+
+@pytest.mark.parametrize("name", ["CLONT_PVE_HOST", "CLONT_VSPHERE_HOST"])
+def test_a_site_in_the_env_needs_no_starter_file(tmp_path, monkeypatch, name):
+    path = tmp_path / "clont.yaml"
+    monkeypatch.setenv("CLONT_CONFIG", str(path))
+    monkeypatch.setenv(name, "lab.example")
+    assert cfg.ensure() == path and not path.exists()
+    monkeypatch.setenv(name, " ")
+    assert cfg.ensure() == path and path.exists()
