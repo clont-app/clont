@@ -484,11 +484,15 @@ onprem:
       password_env: LAB_PDM_TOKEN
       ca_bundle: pdm.pem               # /etc/proxmox-datacenter-manager/auth/api.pem on it
       # remotes: [lab-pve]             # unset, every pve remote it has
-    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}
+    rate_card: {hardware_amortization: 1200, power_and_cooling: 150}   # all of them together
 ```
 
 - each remote is a site of its own, `lab/lab-pve`. that is also what a kubernetes
   cluster writes in `priced_by`.
+- the card is charged once and the clusters share it, a core or a GiB costs the same in
+  each. one that differs gets its own lines under `clusters:`, as in
+  [setup-onprem.md](setup-onprem.md#3-write-the-rate-card). a remote that didn't answer
+  when clont started takes no part.
 - pdm passes on less than a node does: no node report, no storage config. so every disk
   is billed its size, at most what its storage has in use, no leftover volume is judged
   except `unused-disk`, and two ids on one pool count twice. read the cluster directly
@@ -529,4 +533,4 @@ all under `finops:`, the rest is in [configuration.md](configuration.md).
 | `sized off its last known N cpus` | the node was down when clont started. threads, not cores, until it's back |
 | `left 3 reads in a row unanswered` | the node is up and its api hangs. the rest of this pass goes on without it, the next one asks again |
 | `priced without it` | a storage list didn't come back and clont never had it, so every gib is a bit too dear until it does |
-| site total under your real bill | the card misses something, or a node was left out. the log names it |
+| site total under your real bill | the card misses something, a node was left out, or a name under `clusters:` fits no cluster. the log names it |

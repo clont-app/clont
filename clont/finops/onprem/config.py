@@ -15,9 +15,16 @@ power, rack and lifetime for every cluster on the floor, so the config is two le
           dev-gen9:   {rate_card: {hardware_capex: 120000, lifetime_months: 60}}
 
 A cluster card names only what is its own and overrides the site **per line**, never
-wholesale — `dev-gen9` above keeps dc1's power and rack and replaces only the lifetime.
-A cluster the config never mentions gets the site card as-is, which is what makes
+wholesale — `dev-gen9` above keeps its part of dc1's power and rack and replaces only the
+lifetime. A cluster the config never mentions has no line of its own, which is what makes
 `clusters:` optional: the collector finds the clusters, the config only prices them.
+
+**Every amount is charged once.** The site card is what the site costs, not what each of
+its clusters does: dc1's 3400 of power is one bill. So once a pass knows how big the
+clusters are, `OnPremSite.spread` shares a site line out over the ones that don't name it,
+and a core, a GiB of ram and a GiB of disk cost the same in all of them. A cluster that
+names a line pays its own and takes no part of the site's. A site with one cluster has
+nobody to share with and pays the site card as it is.
 
 The one trap: `hardware_amortization` and `hardware_capex`/`lifetime_months` are two
 spellings of the *same* line. Merging them per key would sum both and bill the iron
@@ -46,6 +53,7 @@ allocator uses, so there is one rule, not two that drift.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from typing import Literal
 
@@ -53,9 +61,11 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from clont.core.errors import ConfigError
 from clont.finops.onprem.rates import CAPEX_LINES, COST_LINES, card_total, pool_monthly
-from clont.providers.onprem.inventory import DEFAULT_TAG_KEYS
+from clont.providers.onprem.inventory import DEFAULT_TAG_KEYS, Pool
 
 _HARDWARE = ("hardware_amortization", "hardware_capex")
+# how long, not how much: never shared out, never multiplied
+_LIFETIME = "lifetime_months"
 # where each backend answers when the config names no port
 DEFAULT_PORTS = {"vsphere": 443, "proxmox": 8006}
 # proxmox datacenter manager's api, when a proxmox site is read through it
@@ -114,7 +124,7 @@ class RateCard(_Model):
         """n of this card. a lifetime is a duration, not a cost, so it stays"""
         return RateCard(
             **{
-                key: value if key == "lifetime_months" else value * count
+                key: value if key == _LIFETIME else value * count
                 for key, value in self.lines().items()
             }
         )
@@ -139,6 +149,43 @@ class Weights(_Model):
         return self
 
 
+# a card's line, its amount, what all the pools that pay it have between them
+_Bill = tuple[str, Decimal, dict[str, Decimal]]
+
+
+def _together(pools: Iterable[Pool]) -> dict[str, Decimal]:
+    """the pools' capacity as if they were one"""
+    sizes = [pool.capacity() for pool in pools]
+    return {
+        key: sum((size[key] for size in sizes), Decimal(0))
+        for key in ("vcpu", "ram_gib", "storage_gib")
+    }
+
+
+def _share(pool: Pool, bills: list[_Bill], weights: Weights) -> tuple[RateCard, Weights | None]:
+    """what the pool pays of each line, and how that splits over cpu, ram and storage. not
+    by `weights` again: a pool short of disk pays less for disk, so that a core and a gib
+    cost the same in every pool that shares a line"""
+    size = pool.capacity()
+    split = {"vcpu": weights.cpu, "ram_gib": weights.ram, "storage_gib": weights.storage}
+    card = {line: amount for line, amount, _ in bills if line == _LIFETIME}
+    money = dict.fromkeys(split, Decimal(0))
+    for line, amount, whole in bills:
+        if line == _LIFETIME:
+            continue
+        parts = {key: amount * weight * (size[key] / whole[key]) for key, weight in split.items()}
+        card[line] = sum(parts.values(), Decimal(0))
+        # what a purchase costs a month. with no lifetime `allocate` refuses the card
+        months = (card.get(_LIFETIME) or 1) if line == "hardware_capex" else 1
+        for key, part in parts.items():
+            money[key] += part / months
+    total = sum(money.values())
+    if total == 0:
+        return RateCard(**card), None
+    cpu, ram, storage = (part / total for part in money.values())
+    return RateCard(**card), Weights(cpu=cpu, ram=ram, storage=storage)
+
+
 class ClusterConfig(_Model):
     """What one cluster owns. Anything left out comes from the site."""
 
@@ -153,12 +200,17 @@ class ClusterConfig(_Model):
             raise ValueError("a node card has an empty name")
         return self
 
+    def named(self) -> set[str]:
+        """the lines the cluster or one of its nodes has its own of, the site's copy of
+        them is not for it. hardware is one line in two spellings"""
+        # a node's lifetime is not a cost, the shared capex still needs one
+        lines = {key for card in self.nodes.values() for key in card.lines()} - {_LIFETIME}
+        lines |= set(self.rate_card.lines())
+        return lines | set(_HARDWARE) if lines & set(_HARDWARE) else lines
+
     def split(self, site: RateCard) -> tuple[RateCard, dict[str, RateCard]]:
         """the shared card and each node's, laid over the site. see the module doc"""
-        # a lifetime is not a cost, the shared capex still needs it
-        named = {key for card in self.nodes.values() for key in card.lines()} - {"lifetime_months"}
-        if named & set(_HARDWARE):
-            named |= set(_HARDWARE)
+        named = self.named()
         inherited = {key: value for key, value in site.lines().items() if key not in named}
         shared = self.rate_card.over(RateCard(**inherited))
         lifetime = self.rate_card.over(site).lifetime_months
@@ -369,6 +421,55 @@ class OnPremSite(_Model):
             if count > 0
         }
         return self.model_copy(update={"clusters": clusters})
+
+    def spread(self, pools: Sequence[Pool], beside: Sequence[Pool] = ()) -> OnPremSite:
+        """this config with every amount charged once: each pool a pass found gets a card of
+        its own, with its part of the lines it shares. see the module doc
+
+        `beside` are pools another provider prices off the same config, the other remotes
+        of one pdm: they take their part here and get their card there"""
+        # no capacity is no price: a part put on it would be missing from the total
+        floor = [pool for pool in (*pools, *beside) if all(pool.capacity().values())]
+        if len(floor) < 2:
+            return self
+        site = self.rate_card.lines()
+        whole = {
+            line: _together(p for p in floor if line not in self._own(p).named()) for line in site
+        }
+        clusters = {}
+        for pool in pools:
+            # a bare name is that cluster in every datacenter, so there may be several
+            same = [p for p in floor if self._entry(p) == self._entry(pool)]
+            if not any(p is pool for p in same):
+                continue
+            own = self._own(pool)
+            bills = [(line, site[line], whole[line]) for line in site if line not in own.named()]
+            ours = _together(same)
+            bills += [(line, amount, ours) for line, amount in own.rate_card.lines().items()]
+            card, weights = _share(pool, bills, self.weights)
+            clusters[pool.key] = ClusterConfig(
+                rate_card=card,
+                # the nodes' own cards aren't in `weights`, a pool with them keeps the site's
+                weights=own.weights or (None if own.nodes else weights),
+                nodes={n: c for n, c in own.nodes.items() if self._home(n, same) is pool},
+            )
+        return self.model_copy(update={"rate_card": RateCard(), "clusters": clusters})
+
+    @staticmethod
+    def _home(node: str, pools: list[Pool]) -> Pool:
+        # a card for a node nobody has is still paid, by the first
+        return next((p for p in pools if node in {h.name for h in p.hosts}), pools[0])
+
+    def unmatched(self, pools: Iterable[Pool]) -> list[str]:
+        """cluster cards none of the pools takes: a typo, or a cluster gone"""
+        return sorted(set(self.clusters) - {self._entry(pool) for pool in pools})
+
+    def _entry(self, pool: Pool) -> str:
+        # same rule as `card_for`, a qualified name wins
+        return pool.key if pool.key in self.clusters else pool.name
+
+    def _own(self, pool: Pool) -> ClusterConfig:
+        return self.clusters.get(self._entry(pool)) or ClusterConfig()
 
     def pool(self, cluster: str) -> dict[str, dict[str, Decimal]]:
         """The flat card + weights for one cluster, ready for `allocate()`.

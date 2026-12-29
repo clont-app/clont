@@ -14,9 +14,9 @@ the gap between the two is the waste report.
 
 One pool per call, and a pool is a *cluster* (or a standalone host), never a site:
 different clusters are different hardware generations and different licensing, so
-averaging them hides the comparison the report exists for. Merging a site card into a
-cluster card happens in config, line by line; by the time it arrives here it is one
-flat card.
+averaging them hides the comparison the report exists for. Sharing a site card out over
+its clusters and merging in what is a cluster's own happens in config, line by line; by
+the time it arrives here it is one flat card.
 
 Three things this module refuses to do, because each turns a missing measurement into a
 number that reads as measured:

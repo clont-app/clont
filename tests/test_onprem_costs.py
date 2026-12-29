@@ -94,7 +94,8 @@ class FakeProvider:
     alias = "dc1"
 
     def __init__(self, site, inventory):
-        self.site = site
+        # as the real one hands it out once it read the pools
+        self.site = site.spread(inventory.pools)
         self._inventory = inventory
         self.passes = 0
 

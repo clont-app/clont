@@ -153,6 +153,7 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
                 continue
             # vmid 100 is in every cluster, each remote is a site of its own
             members = [(f"{alias}/{name}", name) for name in names]
+        up: list[OnPremProvider] = []
         for name, remote in members:
             provider = OnPremProvider(name, site, remote=remote)
             provider.backup_elsewhere = _backups_elsewhere(alias, sites)
@@ -162,7 +163,11 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
                 log.warning("skipping onprem site %s: %s", name, exc)
                 down.append(name)
                 continue
-            providers.append(provider)
+            up.append(provider)
+        for provider in up:
+            # the remotes of one pdm have one card between them
+            provider.beside = tuple(other for other in up if other is not provider)
+        providers.extend(up)
     _link_peers(providers, down)
     return providers
 

@@ -1,5 +1,22 @@
 # changelog
 
+## 0.7.4
+
+### changes
+
+- own iron, a site with one `rate_card` and several clusters: its total goes down to what
+  the card says, see the first fix. one cluster, or a card per cluster, costs what it did
+
+### fixes
+
+- the site's `rate_card` was charged in full to every cluster and to every host outside
+  one, two clusters cost twice the card. it is charged once now: the clusters that don't
+  name a line share it, a core, a GiB of ram and a GiB of disk cost the same in each of
+  them. the clusters read through one proxmox datacenter manager share theirs the same way,
+  and a bare `prod` under `clusters:` is one card for the `prod` of every datacenter
+- a name under `clusters:` that fits no cluster or host is logged. its card was left out of
+  the total without a word
+
 ## 0.7.3
 
 ### features

@@ -94,7 +94,8 @@ class FakeProvider:
     alias = "dc1"
 
     def __init__(self, site, inventory):
-        self.site = site
+        # as the real one hands it out once it read the pools
+        self.site = site.spread(inventory.pools)
         self._inventory = inventory
 
     def inventory(self, *, refresh: bool = False):
@@ -501,11 +502,18 @@ def test_a_shared_datastore_is_counted_once_across_pools():
             "datastore": ["vim.Datastore:ds-1"],
         },
     }
-    found, _ = advise(inventory(clusters=clusters, hosts=hosts))
-    gap = found["unaccounted-storage"]
-    # the gap is still 340 gib, counted off the site's flat list. both cards pay for the
-    # same 2000 gib, so the site mean is twice a single pool's rate — the array is in two
-    # pools' capacity and only exists once
+    inv = inventory(clusters=clusters, hosts=hosts)
+    gap = advise(inv)[0]["unaccounted-storage"]
+    # the gap is still 340 gib, counted off the site's flat list, and the one site card
+    # pays for the 2000 gib once
+    assert float(gap.estimated_savings.amount) == pytest.approx(340 * STORAGE_RATE, abs=0.01)
+    # a card each and both pay for the same 2000 gib, so the site mean is twice a single
+    # pool's rate — the array is in two pools' capacity and only exists once
+    each = OnPremSite(
+        weights=CARD["weights"],
+        clusters={name: {"rate_card": CARD["rate_card"]} for name in ("prod", "dev")},
+    )
+    gap = advise(inv, site=each)[0]["unaccounted-storage"]
     assert float(gap.estimated_savings.amount) == pytest.approx(340 * STORAGE_RATE * 2, abs=0.01)
 
 

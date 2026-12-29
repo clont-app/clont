@@ -29,8 +29,8 @@ budgets, waste findings — works exactly like the aws side.
 | word | means |
 |---|---|
 | site | one alias in the config, usually a datacenter or a floor (`dc1`). |
-| rate card | the monthly cost of a pool of iron. you write it, clont divides it by capacity. |
-| cluster card | the same lines, for one vsphere cluster, overriding the site's. |
+| rate card | what a site costs a month. you write it, clont divides it by capacity. |
+| cluster card | the lines that are one vsphere cluster's own, in place of the site's. |
 | weights | how the pool's cost splits over cpu / ram / storage. must add up to 1.0. |
 | priced_by | on a kubernetes cluster: which site's iron its nodes are, so pods can be priced. |
 
@@ -130,15 +130,13 @@ onprem:
 
 ## 3. write the rate card
 
-**a pool is a cluster, not a site.** a 2016 box and a 2024 box don't cost the
-same per core, and a site-wide average hides the comparison you were after. so
-you give the site what's true for the whole floor, and override it per cluster
-where it differs:
+what your iron costs a month, in one currency. one card for the site is enough to
+start with. it is the whole bill, for everything this vcenter holds:
 
 | line | what to put in |
 |---|---|
 | `hardware_capex` + `lifetime_months` | purchase price of the servers, and how long you amortize them (48 is common). or a monthly `hardware_amortization` if your finance team already has that number. |
-| `power_and_cooling` | monthly, the whole pool |
+| `power_and_cooling` | monthly, all of it |
 | `rack_and_network` | monthly — colo space, switches, uplinks |
 | `licenses` | monthly — vmware, rhel, windows |
 | `support`, `staff` | optional. staff is off by default, it's arguable. |
@@ -147,6 +145,16 @@ where it differs:
 `{cpu: 0.5, ram: 0.3, storage: 0.2}` is a reasonable start. every number clont
 reports prints the weights that produced it, so a figure someone disputes can be
 traced back.
+
+**the site card is charged once.** two clusters don't pay it twice, they share it: a
+core, a GiB of ram and a GiB of disk cost the same in both. a host outside every cluster
+takes its part too. the weights printed for a cluster are those of its part: one with
+little disk pays little for disk, so they can differ from the ones you wrote.
+
+**a 2016 box and a 2024 box don't cost the same per core**, and one card for both hides
+the comparison you were after. so give a cluster its own lines where it differs. it pays
+a line it names itself, and the site's line is then for the other clusters alone: leave
+this one out of that number.
 
 **start rough, refine later.** the card sets the *scale* of a finding, not whether
 it fires — a card that's 20% off still ranks your waste in the right order.
@@ -182,8 +190,13 @@ channels:
     min_severity: info                 # print everything to stdout for now
 ```
 
-two notes:
+so the two clusters share the 3400 and the 1500, `prod-gen11` pays its 6000 of licenses,
+`dev-gen9` the site's 2000, and each its own servers. 24,900 a month together.
 
+three notes:
+
+- a name under `clusters:` is the cluster's (or the host's) as vcenter shows it, upper and
+  lower case too. one that fits nothing is logged, nobody pays its card.
 - `usage_window_days: 0` prices everything but advises nothing: a vm clont
   couldn't measure is never called idle, because a missing measurement isn't the
   same as zero usage.
@@ -267,6 +280,10 @@ collected:
 ...
 estimated monthly savings:
   940.00 USD
+
+each vm and container, a month:
+  ...
+  $24,900.00   all together
 ```
 
 read it in this order:
@@ -276,8 +293,8 @@ read it in this order:
 2. **`costs=`** above 0 means vcenter was read and the card applied.
 3. **the startup log lines about node mapping** (if you did step 5), add `-v` to see
    them: `mapped 4/5 nodes` and the reason for the one that didn't.
-4. **do the monthly totals look like your real spend?** if the site total is far
-   off, that's the rate card, not the agent — go back to step 3.
+4. **does `all together` look like your real spend?** if it's far off, that's the rate
+   card, not the agent — go back to step 3.
 
 `--summary report.txt` writes the shareable report instead (dollar figure first, then the
 waste, then every vm with what it costs a month),
@@ -378,7 +395,8 @@ chart, another namespace, one config each.
 | `holds more than clont needs: Datastore.FileManagement, …` | the login can change the site. clont never does, but give it a Read-Only user of its own |
 | no onprem data at all | the site has a `rate_card` but no `inventory:` block — it's priced and idle, which is normal while the vcenter account is still being granted |
 | no idle / rightsize findings | `usage_window_days: 0`, or vcenter doesn't retain perf counters that far back |
-| site total under your real bill | the card is missing a cluster — you pay for the whole pool whether it's full or not, so every cluster needs covering |
+| site total under your real bill | the card misses a line, or a cluster is spelled differently under `clusters:` than in vcenter. the log names it |
+| site total over your real bill | a line is on the site card and a cluster's too: what a cluster pays itself doesn't belong in the site's |
 | cluster priced, nodes unmapped | node names don't match the vm names: set `match_by_name: true` or fix the naming |
 | storage counted twice | pvs/pvcs missing from the rbac — a cluster's own volumes are what nets off the site's storage gap |
 | `no Datastore.Browse` warning | expected under plain Read-Only — gc is off, snapshots still work. grant it as in step 2 for the file list |

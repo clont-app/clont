@@ -24,8 +24,8 @@ place:
   otherwise bill ~20% over the card the operator actually pays
 * **a datastore mounted by two clusters counts fully in both.** either cluster can fill
   it, and the alternative is inventing a split. it only ever *lowers* the storage rate
-  (the pool cost is the operator's per-cluster figure either way), so the error leans to
-  under-stating, and `shared_datastores` names them so the report can say so
+  (the money is the operator's figure either way), so the error leans to under-stating,
+  and `shared_datastores` names them so the report can say so
 
 Measured *usage* is not computed here, only carried: `metrics.py` turns perf counters
 into a row per vm and this module merges it into the allocator's payload. vcenter's

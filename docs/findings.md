@@ -221,15 +221,17 @@ records aws produces.
 
 **a pool is a cluster**, not a site. a gen9 box and a gen11 box don't cost the
 same per core, and a site average hides exactly the comparison you built the
-report for. so the card has two levels: the site card holds what's true for the
-whole floor, a cluster card overrides it **line by line**, and a cluster you
-never mention is priced on the site card alone.
+report for. so the card has two levels: the site card is the bill for the whole
+floor, a cluster card names the lines that are its own. every amount is charged
+once: the clusters that don't name a line share the site's, and a core or a GiB
+costs the same in each of them.
 
 the lines are `hardware_capex` + `lifetime_months` (or a monthly
 `hardware_amortization`), `power_and_cooling`, `rack_and_network`, `licenses`,
 `support` and `staff` — staff is off by default because it's arguable.
 `weights` split the pool over cpu / ram / storage, must add up to 1.0, and get
-printed next to every number they produced.
+printed next to every number they produced. for a cluster on a shared card those are the
+weights of its own part.
 
 **how it reads the site.** one pass over vcenter (or a standalone esxi host)
 under the built-in **Read-Only** role, or over a proxmox cluster's api with a

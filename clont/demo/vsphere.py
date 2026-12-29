@@ -19,11 +19,17 @@ GIB = 1024**3
 ALIAS = "vsphere-demo"
 VCENTER_UUID = "00000000-demo-0000-0000-000000000000"
 
-# site lines every cluster shares, then each cluster's own iron and licences
-CARD = {"lifetime_months": 48, "power_and_cooling": 1200, "rack_and_network": 600}
+# how long the iron is written off, then what each cluster costs
+CARD = {"lifetime_months": 48}
 CLUSTER_CARDS = {
-    "prod": {"hardware_capex": 360000, "licenses": 4000},
-    "dev": {"hardware_capex": 80000, "licenses": 1200, "power_and_cooling": 600},
+    "prod": {
+        "hardware_capex": 360000, "licenses": 4000,
+        "power_and_cooling": 1200, "rack_and_network": 600,
+    },
+    "dev": {
+        "hardware_capex": 80000, "licenses": 1200,
+        "power_and_cooling": 600, "rack_and_network": 600,
+    },
 }
 
 CLUSTERS = {
@@ -235,6 +241,8 @@ class DemoProvider(OnPremProvider):
     def __init__(self, alias: str, site_config: OnPremSite, **kwargs) -> None:
         super().__init__(alias, site_config, **kwargs)
         self._fake = site()
+        # the pass `site` works the cards out for
+        self._last = (0.0, self._fake)
 
     def authenticate(self) -> None:
         self.account_id = VCENTER_UUID

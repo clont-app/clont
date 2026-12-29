@@ -37,8 +37,8 @@ helm install clont oci://ghcr.io/clont-app/charts/clont -n clont --create-namesp
 ### vmware (no aws at all)
 
 [`values-onprem.yaml`](examples/values-onprem.yaml) — a vsphere site plus the
-cluster clont runs in. there is no invoice to read, so you write the monthly cost
-of the pool (`rate_card`) and clont divides it by the capacity it measures in
+cluster clont runs in. there is no invoice to read, so you write what the site costs a
+month (`rate_card`) and clont divides it by the capacity it measures in
 vcenter; everything downstream — digest, spikes, forecast, budgets, waste — is
 the same as on aws. needs the vcenter password as a secret and
 `rbac.create: true` for the in-cluster read.

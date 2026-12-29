@@ -49,7 +49,7 @@ from clont.core.models import Cloud
 from clont.finops.guests import GuestStorage
 from clont.finops.onprem.config import BackupConfig, InventoryConfig, OnPremSite
 from clont.providers.onprem.history import Rebuilt
-from clont.providers.onprem.inventory import Datastore, Host, SiteInventory, Vm
+from clont.providers.onprem.inventory import Datastore, Host, Pool, SiteInventory, Vm
 from clont.providers.onprem.pbs import BackupSite, PbsReader
 from clont.providers.onprem.pdm import ROLE as PDM_ROLE
 from clont.providers.onprem.pdm import PdmRemote
@@ -147,6 +147,12 @@ class OnPremProvider:
         self.backup_elsewhere: tuple[tuple[str, str, bool], ...] = ()
         # the other sites clont reads, a vcenter sharing an array with this one
         self._peers: list[tuple[str, Callable[[], SiteInventory]]] = []
+        # the other remotes of the same pdm: one card in the yaml, so they share it
+        self.beside: tuple[OnPremProvider, ...] = ()
+        # the pass the cards were last worked out for, and the cards
+        self._priced: tuple[SiteInventory, OnPremSite] | None = None
+        # cluster cards that fit nothing, said once
+        self._unmatched: list[str] = []
         # Datastore.Browse, checked once per run: datastores never to browse again, and
         # whether that is all of them
         self._browse_checked = False
@@ -163,11 +169,46 @@ class OnPremProvider:
     @property
     def site(self) -> OnPremSite:
         """The rate cards for this site — what prices whatever the pass finds."""
-        if self._site.default_card and self._last is not None:
-            # the built-in card is per host, so it scales with what the last pass found
-            pools = self._last[1].pools
+        if self._last is None:
+            return self._site
+        found = self._last[1]
+        if self._priced is None or self._priced[0] is not found:
+            self._priced = (found, self._price(found.pools))
+        return self._priced[1]
+
+    def _price(self, pools: tuple[Pool, ...]) -> OnPremSite:
+        if self._site.default_card:
+            # the built-in card is per host, so it scales with what the pass found
             return self._site.sized({pool.key: len(pool.hosts) for pool in pools})
-        return self._site
+        others = [other.known_pools() for other in self.beside]
+        beside = [pool for found in others if found is not None for pool in found]
+        if None not in others:
+            self._warn_unmatched([*pools, *beside])
+        return self._site.spread(pools, beside)
+
+    def _warn_unmatched(self, pools: list[Pool]) -> None:
+        names = self._site.unmatched(pools)
+        if names and names != self._unmatched:
+            found = ", ".join(pool.key for pool in pools[:5]) or "nothing"
+            log.warning(
+                "%s: `clusters:` has a card for %s, no cluster or host here has that name, so "
+                "it is charged to nobody. found: %s",
+                self.alias,
+                ", ".join(names),
+                found + (" ..." if len(pools) > 5 else ""),
+            )
+        self._unmatched = names
+
+    def known_pools(self) -> tuple[Pool, ...] | None:
+        """the pools of the last pass, for a remote that shares our card. the first to ask
+        reads them and our own pass finds it cached. none when that failed"""
+        if self._last is not None:
+            return self._last[1].pools
+        try:
+            return self.inventory().pools
+        except Exception as exc:  # noqa: BLE001 - our own collectors report it as an error
+            log.warning("%s: not read, takes no part of the site card: %s", self.alias, exc)
+            return None
 
     def authenticate(self) -> None:
         """Log in once and out again, to fail at startup rather than at the first pass."""

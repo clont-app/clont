@@ -46,9 +46,10 @@ aws:
 # capacity and divides. The pool is a *cluster* — different hardware generations
 # and licensing mean different $/vcpu-hour, and a site average hides exactly the
 # comparison the report exists for.
-# A cluster card overrides the site card line by line, so the lines that hold for
-# the whole floor are written once. A cluster this file never names is priced on
-# the site card alone.
+# The site card is the bill for the whole floor and is charged once: the clusters
+# share it, a core or a GiB costs the same in each of them. A cluster pays a line it
+# names itself, the site's line is then for the others alone. A name that fits no
+# cluster is logged and nobody pays its card.
 # hardware_amortization and hardware_capex/lifetime_months are two spellings of
 # one line: naming either on a cluster replaces the site's hardware entirely.
 # weights split the pool over cpu/ram/storage, must sum to 1.0, and are printed in

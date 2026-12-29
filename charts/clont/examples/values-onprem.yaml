@@ -35,7 +35,7 @@ config:
         password_env: DC1_VSPHERE_PASSWORD
         verify_ssl: true
         usage_window_days: 14          # 0 = no perf read, no idle/rightsize advice
-      # monthly cost of the pool, your money
+      # what the site costs a month, your money. charged once, its clusters share it
       rate_card:
         power_and_cooling: 3400
         rack_and_network: 1500
@@ -43,7 +43,7 @@ config:
         hardware_capex: 480000
         lifetime_months: 48
       weights: {cpu: 0.5, ram: 0.3, storage: 0.2}
-      # a cluster card overrides the site card line by line
+      # a line a cluster names is its own, the site's is then for the others
       clusters:
         dev-gen9:
           rate_card: {hardware_capex: 120000, lifetime_months: 60}

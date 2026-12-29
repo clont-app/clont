@@ -95,7 +95,7 @@ with the rest. it only gives up if *no* account authenticates.
 
 **`onprem.<site>`** — one entry per site of your own iron.
 
-- `rate_card` (map) — what the site costs a month:
+- `rate_card` (map) — what the site costs a month, all of its clusters together:
   `hardware_capex` + `lifetime_months` (or `hardware_amortization` directly),
   `power_and_cooling`, `rack_and_network`, `licenses`, `support`, `staff`. every
   line is optional, only the merge of site + cluster has to price something — and
@@ -104,9 +104,12 @@ with the rest. it only gives up if *no* account authenticates.
   cost splits. must sum to 1.0.
 - `clusters` (map, default `{}`) — per-cluster `rate_card` / `weights` that
   override the site's, line by line. optional: clont finds the clusters itself,
-  this only prices the ones that differ. two datacenters behind one vcenter can
-  each hold a `prod` cluster, so `DC0/prod` is accepted as a key. `nodes` under a
-  cluster gives single nodes a card of their own, the rules are in
+  this only prices the ones that differ. the clusters that don't name a line share the
+  site's: a core, a GiB of ram and a GiB of disk cost the same in each of them, and
+  nothing is charged twice. two datacenters behind one vcenter can each hold a `prod`
+  cluster: `DC0/prod` is that one alone, a bare `prod` one card for both. a name that
+  fits nothing is logged and nobody pays its card. `nodes` under a cluster gives single
+  nodes a card of their own, the rules are in
   [setup-onprem.md](setup-onprem.md#4-write-clontyaml).
 - `inventory` (map, default `null`) — where to read the site, next block. leaving it
   out is fine: the site is priced and idle, which is the normal state while the
