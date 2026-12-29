@@ -281,6 +281,13 @@ collected:
 estimated monthly savings:
   940.00 USD
 
+findings, what each kind is worth a month:
+  $612.40/mo   x1    idle-vm (waste)
+                 - reporting-01 [prod-gen11]  $612.40/mo  reporting-01 ran at 2.0% cpu and …
+  $327.60/mo   x3    stopped-vm (waste)
+                 - erp-legacy [prod-gen11]  $178.10/mo  erp-legacy is powered off, still …
+  ...
+
 each vm and container, a month:
   ...
   $24,900.00   all together

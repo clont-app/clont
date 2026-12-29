@@ -274,6 +274,11 @@ events:     5
   ...
 estimated monthly savings:
   128.40 USD
+
+findings, what each kind is worth a month:
+  $55.00/mo   x1    unattached-ebs (ebs)
+                - vol-0c3b22610ca71137d [eu-west-1]  $55.00/mo  Unattached gp2 (500 GiB) — delete
+  ...
 ```
 
 read it in this order:

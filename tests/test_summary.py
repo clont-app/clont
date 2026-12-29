@@ -231,6 +231,29 @@ def test_report_truncates_long_finding_lists():
     assert "... and 6 more" in render_report(summarize(batch))   # 9 total, 3 shown
 
 
+def test_the_text_names_what_the_savings_are():
+    batch = Batch(recommendations=[_rec("idle_nat", f"nat-{i}", str(90 + i)) for i in range(5)])
+    text = render_text(summarize(batch))
+
+    assert "  $460.00/mo   x5    idle_nat (ec2)" in text
+    assert "- nat-4 [eu-west-1]  $94.00/mo  idle_nat finding" in text
+    assert "... and 2 more\n" in text                    # 5 total, 3 shown
+    # right under the total it explains
+    places = [text.index(part) for part in ("monthly savings", "idle_nat", "top spend")]
+    assert places == sorted(places)
+    assert "findings" not in render_text(summarize(Batch()))
+
+
+def test_the_text_stops_at_ten_kinds_and_says_where_the_rest_is():
+    batch = Batch(recommendations=[_rec(f"kind-{i:02}", "x", str(20 - i)) for i in range(12)])
+    summary = summarize(batch)
+    text = render_text(summary)
+
+    assert "kind-09" in text and "kind-10" not in text
+    assert "... and 2 more kind(s), all of them in --summary report.txt" in text
+    assert "kind-11" in render_report(summary)
+
+
 def test_report_flags_partial_scans_next_to_the_number():
     batch = Batch(recommendations=[_rec("idle_nat", "nat-1", "10")],
                   errors=["ce:GetCostAndUsage AccessDenied"])

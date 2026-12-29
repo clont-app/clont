@@ -306,15 +306,15 @@ clont run --summary out --format json  # extension picks the format; this wins
 
 | format | from | for |
 |---|---|---|
-| `text` | `-`, any other extension | you, right after the run — counts, and what each vm costs |
+| `text` | `-`, any other extension | you, right after the run — counts, the biggest findings, what each vm costs |
 | `report` | `.txt` | the person you're sending it to |
 | `markdown` | `.md`, `.markdown` | a pr comment or wiki page |
 | `json` | `.json` | scripts, dashboards |
 
 the summary lists accounts scanned, how much was collected, events by severity
-and domain, the non-`ok` health checks, estimated monthly savings per currency,
-top services by spend, and any collector that failed — so "nothing found" can be
-told apart from "the role couldn't read anything".
+and domain, the non-`ok` health checks, estimated monthly savings per currency and
+the findings behind them, top services by spend, and any collector that failed — so
+"nothing found" can be told apart from "the role couldn't read anything".
 
 `--summary` runs exactly one real cycle, so events still reach your channels. add
 `--fail-on-critical` to exit `2` on a critical, which makes it usable as a ci gate.

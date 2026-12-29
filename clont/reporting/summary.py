@@ -36,6 +36,7 @@ FINDING_EXAMPLE_LIMIT = 3
 # the report is read and forwarded, the text dump scrolls by. json has them all
 REPORT_GUEST_LIMIT = 50
 TEXT_GUEST_LIMIT = 20
+TEXT_FINDING_LIMIT = 10  # kinds, the report has every one
 MONTHS_PER_YEAR = 12
 
 
@@ -249,6 +250,13 @@ def render_text(summary: ScanSummary) -> str:
     lines += ["", "estimated monthly savings:"]
     lines += [f"  {t.amount} {t.currency}" for t in summary.estimated_savings] or ["  none"]
 
+    if summary.findings:
+        lines += ["", "findings, what each kind is worth a month:"]
+        for block in _finding_blocks(summary.findings[:TEXT_FINDING_LIMIT]):
+            lines += block
+        if (hidden := len(summary.findings) - TEXT_FINDING_LIMIT) > 0:
+            lines.append(f"  ... and {hidden} more kind(s), all of them in --summary report.txt")
+
     if summary.guest_costs.guests:
         lines += ["", "each vm and container, a month:"]
         lines += _guest_lines(summary.guest_costs, TEXT_GUEST_LIMIT)
@@ -288,6 +296,26 @@ def _money(amount: Decimal, currency: str) -> str:
     if not symbol:
         return f"{rounded:,.2f} {currency}"
     return f"{'-' if rounded < 0 else ''}{symbol}{abs(rounded):,.2f}"
+
+
+def _finding_blocks(findings: list[Finding]) -> list[list[str]]:
+    """a kind each: what it is worth, its biggest examples, how many more there are"""
+    pad = max(len(_money(f.amount, f.currency)) for f in findings)
+    blocks = []
+    for finding in findings:
+        amount = _money(finding.amount, finding.currency).rjust(pad)
+        block = [f"  {amount}/mo   x{finding.count:<4} {finding.kind} ({finding.service})"]
+        for example in finding.examples:
+            region = f" [{example.region}]" if example.region else ""
+            block.append(
+                f"  {' ' * pad}        - {example.resource_id}{region}  "
+                f"{_money(example.amount, finding.currency)}/mo  {example.summary}"
+            )
+        hidden = finding.count - len(finding.examples)
+        if hidden > 0:
+            block.append(f"  {' ' * pad}        ... and {hidden} more")
+        blocks.append(block)
+    return blocks
 
 
 def _size(guest: GuestSpend) -> str:
@@ -409,22 +437,8 @@ def render_report(summary: ScanSummary) -> str:
 
     if summary.findings:
         lines += _heading("where the money goes")
-        pad = max(len(_money(f.amount, f.currency)) for f in summary.findings)
-        for finding in summary.findings:
-            amount = _money(finding.amount, finding.currency).rjust(pad)
-            lines.append(
-                f"  {amount}/mo   x{finding.count:<4} {finding.kind} ({finding.service})"
-            )
-            for example in finding.examples:
-                region = f" [{example.region}]" if example.region else ""
-                lines.append(
-                    f"  {' ' * pad}        - {example.resource_id}{region}  "
-                    f"{_money(example.amount, finding.currency)}/mo  {example.summary}"
-                )
-            hidden = finding.count - len(finding.examples)
-            if hidden > 0:
-                lines.append(f"  {' ' * pad}        ... and {hidden} more")
-            lines.append("")
+        for block in _finding_blocks(summary.findings):
+            lines += [*block, ""]
         lines.pop()
 
     if summary.guest_costs.guests:

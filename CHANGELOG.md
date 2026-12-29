@@ -6,6 +6,8 @@
 
 - own iron, a site with one `rate_card` and several clusters: its total goes down to what
   the card says, see the first fix. one cluster, or a card per cluster, costs what it did
+- `--summary -` lists the findings under the savings, the ten biggest kinds with their
+  biggest examples. it only said how much they add up to
 
 ### fixes
 
