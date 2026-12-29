@@ -507,8 +507,7 @@ def test_a_shared_datastore_is_counted_once_across_pools():
     # the gap is still 340 gib, counted off the site's flat list, and the one site card
     # pays for the 2000 gib once
     assert float(gap.estimated_savings.amount) == pytest.approx(340 * STORAGE_RATE, abs=0.01)
-    # a card each and both pay for the same 2000 gib, so the site mean is twice a single
-    # pool's rate — the array is in two pools' capacity and only exists once
+    # a card each: twice the money for the same 2000 gib, so a gib costs twice as much
     each = OnPremSite(
         weights=CARD["weights"],
         clusters={name: {"rate_card": CARD["rate_card"]} for name in ("prod", "dev")},
@@ -618,11 +617,10 @@ def test_the_site_rate_is_weighted_by_capacity_not_averaged_over_pools():
     assert site_storage_rate([]) is None
 
 
-def test_the_site_rate_divides_by_each_array_once():
-    san = _pool("ds-shared", 1000)
-    priced = _priced(1000, 1)
-    # the same san in two pools: $2000 of storage money buys 1000 gib, not 2000
-    assert site_storage_rate([(san, priced), (san, priced)]) == Decimal("2")
+def test_the_site_rate_has_a_shared_array_in_it_once():
+    # a san of 1000 gib in two pools, half of it each: $2000 of storage money buys 1000 gib
+    half = (_pool("ds-shared", 1000), _priced(500, 2))
+    assert site_storage_rate([half, half]) == Decimal("2")
 
 
 def _priced(gib: float, rate: float) -> dict:

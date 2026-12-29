@@ -22,10 +22,10 @@ place:
   promised. `disk_gib` carries `committed + uncommitted` — what it may grow into — and
   that number is a *risk* (`thin-overcommit`), not spend: a 2x thin cluster would
   otherwise bill ~20% over the card the operator actually pays
-* **a datastore mounted by two clusters counts fully in both.** either cluster can fill
-  it, and the alternative is inventing a split. it only ever *lowers* the storage rate
-  (the money is the operator's figure either way), so the error leans to under-stating,
-  and `shared_datastores` names them so the report can say so
+* **a datastore mounted by two clusters is counted once.** each counts what its own vms
+  hold on it and a part of the rest by its cores, either could fill that. in full in both,
+  a GiB on it would cost half of what it does and the free space would show up twice.
+  `shared_datastores` names them so the report can say so
 
 Measured *usage* is not computed here, only carried: `metrics.py` turns perf counters
 into a row per vm and this module merges it into the allocator's payload. vcenter's
@@ -305,6 +305,8 @@ class Pool:
     datastores: tuple[Datastore, ...]
     vms: tuple[Vm, ...]
     shared_datastores: tuple[str, ...] = ()
+    # what the other pools that mount those count of them, see `_elsewhere`
+    elsewhere_gib: Decimal = Decimal(0)
 
     @property
     def key(self) -> str:
@@ -316,7 +318,7 @@ class Pool:
         return {
             "vcpu": Decimal(sum(host.cores for host in self.hosts)),
             "ram_gib": sum((host.ram_gib for host in self.hosts), Decimal(0)),
-            "storage_gib": storage_capacity(self.datastores),
+            "storage_gib": storage_capacity(self.datastores) - self.elsewhere_gib,
         }
 
     def labels(self) -> dict[str, str]:
@@ -729,8 +731,8 @@ class SiteInventory:
     pools: tuple[Pool, ...]
     orphan_vms: tuple[Vm, ...] = ()                   # on no host vcenter will admit to
     unmounted_datastores: tuple[Datastore, ...] = ()  # no host mounts them, nothing can use them
-    # every datastore of the site, once. a san mounted by three clusters sits in three
-    # pools on purpose, so a site-wide storage total can only be summed here
+    # every datastore of the site, once. a san mounted by three clusters is on three pools'
+    # lists, so what is on the site's datastores can only be summed here
     datastores: tuple[Datastore, ...] = ()
     # moref -> measured usage, for the vms with enough perf history. empty when the pass
     # read no counters at all, which is not the same as every vm sitting at zero
@@ -818,12 +820,15 @@ def build_site(
         (name, kind, datacenter, own, _group(own, hosts, ds_objects, vm_objects))
         for name, kind, datacenter, own in members
     ]
-    # counted by moref, never by name: two datacenters each have a "LocalDS_0" and they
-    # are different arrays, so a name key would call every one of them shared
-    mounts: dict[str, int] = {}
-    for *_, (pool_ds, _) in grouped:
+    # by moref, never by name: two datacenters each have a "LocalDS_0" and they are
+    # different arrays, so a name key would call every one of them shared
+    mounts: dict[str, list[int]] = {}
+    for i, (*_, (pool_ds, _)) in enumerate(grouped):
         for ds_id in pool_ds:
-            mounts[ds_id] = mounts.get(ds_id, 0) + 1
+            mounts.setdefault(ds_id, []).append(i)
+    shared = {ds_id: at for ds_id, at in mounts.items() if len(at) > 1}
+    cores = [sum(host_objects[host_id].cores for host_id in own) for *_, own, _ in grouped]
+    elsewhere = _elsewhere([content for *_, content in grouped], cores, shared)
 
     pools = tuple(
         Pool(
@@ -834,10 +839,11 @@ def build_site(
             datastores=tuple(pool_ds.values()),
             vms=tuple(pool_vms.values()),
             shared_datastores=tuple(
-                sorted(ds.name for ds_id, ds in pool_ds.items() if mounts[ds_id] > 1)
+                sorted(ds.name for ds_id, ds in pool_ds.items() if ds_id in shared)
             ),
+            elsewhere_gib=elsewhere[i],
         )
-        for name, kind, datacenter, own, (pool_ds, pool_vms) in grouped
+        for i, (name, kind, datacenter, own, (pool_ds, pool_vms)) in enumerate(grouped)
     )
 
     mounted = {ds_id for props in hosts.values() for ds_id in _refs(props.get("datastore"))}
@@ -916,6 +922,56 @@ def _group(
             if vm_id in vm_objects:
                 pool_vms[vm_id] = vm_objects[vm_id]
     return pool_ds, pool_vms
+
+
+def _elsewhere(
+    pools: list[tuple[dict[str, Datastore], dict[str, Vm]]],
+    cores: list[int],
+    shared: dict[str, list[int]],
+) -> list[Decimal]:
+    """pool by pool, how much of the datastores it mounts the other pools count.
+
+    A pool counts what its own vms hold there. What is left is free or nobody's, any of
+    them could fill it, so it goes by cores. The parts add up to the datastore, so its GiB
+    cost what they do and none is paid for twice.
+    """
+    out = [Decimal(0)] * len(pools)
+    held: dict[str, dict[int, Decimal]] = {ds_id: dict.fromkeys(at, Decimal(0))
+                                           for ds_id, at in shared.items()}
+    for i in {i for at in shared.values() for i in at}:
+        pool_ds, pool_vms = pools[i]
+        for vm in pool_vms.values():
+            for ds_id, gib in _held(vm, pool_ds).items():
+                if ds_id in held:
+                    held[ds_id][i] += gib
+    for ds_id, by_pool in held.items():
+        datastore = pools[shared[ds_id][0]][0][ds_id]
+        claimed = sum(by_pool.values(), Decimal(0))
+        # dedup lets vms claim more than is written, they can't hold more than that
+        taken = min(claimed, datastore.capacity_gib - datastore.free_gib)
+        rest = datastore.capacity_gib - taken
+        able = sum(cores[i] for i in by_pool)
+        for i, gib in by_pool.items():
+            part = rest * cores[i] / able + (taken * gib / claimed if claimed else 0)
+            out[i] += datastore.capacity_gib - part
+    return out
+
+
+def _held(vm: Vm, pool_ds: dict[str, Datastore]) -> dict[str, Decimal]:
+    """what a vm occupies on each datastore: divided the way its files are, evenly when
+    their layout didn't come back"""
+    on = [ds_id for ds_id in vm.datastores if ds_id in pool_ds] or list(pool_ds)
+    size = dict.fromkeys(on, Decimal(0))
+    named = {pool_ds[ds_id].name: ds_id for ds_id in on}
+    for file in vm.files if len(on) > 1 else ():
+        ds_id = named.get(file.path.partition("]")[0].lstrip("["))
+        if ds_id is not None:
+            size[ds_id] += file.size_gib
+    total = sum(size.values(), Decimal(0))
+    return {
+        ds_id: vm.committed_gib * (gib / total if total else Decimal(1) / len(on))
+        for ds_id, gib in size.items()
+    }
 
 
 def _datacenter_index(ancestry: Props, datacenters: Props) -> dict[str, str]:

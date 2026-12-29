@@ -141,6 +141,11 @@ VMS = {
 }
 
 
+# san-gold, 8192 gib, two pools on it: half of the 260 gib of prod's vms (local-01 has the
+# other half), and of the 8052 nobody holds the part of 32 cores next to 8
+PROD_ON_SAN = 130 + 8052 * 32 / 40
+
+
 @pytest.fixture
 def site():
     return build_site(CLUSTERS, HOSTS, DATASTORES, VMS, ANCESTRY, DATACENTERS)
@@ -172,8 +177,84 @@ def test_capacity_counts_cores_and_installed_iron(site):
     # 2 x 16 physical cores, never the 64 threads
     assert capacity["vcpu"] == Decimal(32)
     assert capacity["ram_gib"] == Decimal(512)
-    # local-01 + san-gold, each once, however many hosts mount them
-    assert capacity["storage_gib"] == Decimal(2048 + 8192)
+    # local-01 once, however many hosts mount it, and its part of san-gold
+    assert float(capacity["storage_gib"]) == pytest.approx(2048 + PROD_ON_SAN)
+
+
+def test_a_shared_datastore_is_counted_once_between_its_pools(site):
+    alone = site.pool("esx-standalone").capacity()["storage_gib"]
+    assert float(alone) == pytest.approx(10 + 8052 * 8 / 40)
+    both = alone + site.pool("prod-gen11").capacity()["storage_gib"]
+    assert float(both) == pytest.approx(2048 + 8192)
+
+
+def _on_one_san(*vms, free=400):
+    """esx-a and esx-b, 8 cores each, on a san of 1000 gib. esx-a has a 100 gib disk too"""
+    vms = {f"vim.VirtualMachine:{i}": vm for i, vm in enumerate(vms)}
+    hosts = {
+        f"vim.HostSystem:{name}": {
+            "name": f"esx-{name}",
+            "hardware.cpuInfo.numCpuCores": 8,
+            "hardware.memorySize": 64 * GIB,
+            "datastore": stores,
+            "vm": [uid for uid, vm in vms.items() if vm["runtime.host"].endswith(f":{name}")],
+        }
+        for name, stores in {
+            "a": ["vim.Datastore:san", "vim.Datastore:local"], "b": ["vim.Datastore:san"],
+        }.items()
+    }
+    datastores = {
+        "vim.Datastore:san": {
+            "name": "san", "summary.capacity": 1000 * GIB, "summary.freeSpace": free * GIB,
+        },
+        "vim.Datastore:local": {
+            "name": "local", "summary.capacity": 100 * GIB, "summary.freeSpace": 100 * GIB,
+        },
+    }
+    found = build_site({}, hosts, datastores, vms)
+    return [float(found.pool(f"esx-{name}").capacity()["storage_gib"]) for name in "ab"]
+
+
+def _on(host, gib, **files):
+    """a vm of `gib`, `files` is datastore -> gib in its layout"""
+    return {
+        "name": f"{host}-{gib}",
+        "runtime.host": f"vim.HostSystem:{host}",
+        "config.hardware.numCPU": 1,
+        "config.hardware.memoryMB": 1024,
+        "summary.storage.committed": gib * GIB,
+        "datastore": [f"vim.Datastore:{name}" for name in files or ("san",)],
+        "layoutEx.file": [
+            {"key": i, "type": "diskExtent", "name": f"[{name}] vm/{i}.vmdk", "size": size * GIB}
+            for i, (name, size) in enumerate(files.items())
+        ],
+    }
+
+
+def test_a_pool_counts_what_its_vms_hold_and_half_the_rest():
+    # 500 + 100 held, 400 free: 200 each, by cores
+    assert _on_one_san(_on("a", 500), _on("b", 100)) == pytest.approx([700 + 100, 300])
+    # nothing on it is still able to fill it
+    assert _on_one_san(_on("a", 600)) == pytest.approx([800 + 100, 200])
+
+
+def test_space_nobody_holds_is_split_like_the_free():
+    # 600 written, 200 of them no vm's
+    assert _on_one_san(_on("a", 300), _on("b", 100)) == pytest.approx([600 + 100, 400])
+
+
+def test_a_vm_on_two_datastores_holds_what_its_files_are_on_each():
+    # 90 of its 100 gib are on the san, so 90 + 910 / 2
+    assert _on_one_san(_on("a", 100, san=90, local=10)) == pytest.approx([545 + 100, 455])
+    # no layout came back, half on each
+    lost = {**_on("a", 100, san=90, local=10), "layoutEx.file": []}
+    assert _on_one_san(lost) == pytest.approx([525 + 100, 475])
+
+
+def test_a_san_that_dedupes_is_split_by_what_the_vms_claim():
+    # 1200 gib claimed on 600 written, two thirds of it esx-a's
+    got = _on_one_san(_on("a", 800), _on("b", 400))
+    assert got == pytest.approx([400 + 200 + 100, 200 + 200])
 
 
 def test_a_powered_off_host_is_capacity_and_a_finding(site):
@@ -299,11 +380,11 @@ def test_payload_feeds_the_allocator(site):
     # no measured usage yet, so nothing is charged as waste - that is the perf pass
     assert result["total_used"] == result["total_provisioned"]
     assert all(vm["waste"] == 0 for vm in result["vms"].values())
-    # 4 of 32 cores asked for, 16 of 512 gib, and 260 of 10240 gib of disk occupied
-    # (320 promised, which is the thin risk and not a charge)
+    # 4 of 32 cores asked for, 16 of 512 gib, and 260 gib of disk occupied (320 promised,
+    # which is the thin risk and not a charge)
     assert result["overcommit"]["vcpu"] == pytest.approx(4 / 32)
     assert result["overcommit"]["ram"] == pytest.approx(16 / 512)
-    assert result["overcommit"]["storage"] == pytest.approx(260 / 10240)
+    assert result["overcommit"]["storage"] == pytest.approx(260 / (2048 + PROD_ON_SAN))
     assert result["headroom"] > 0
 
 

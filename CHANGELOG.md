@@ -6,6 +6,8 @@
 
 - own iron, a site with one `rate_card` and several clusters: its total goes down to what
   the card says, see the first fix. one cluster, or a card per cluster, costs what it did
+- a datastore several clusters or hosts mount: a GiB costs more there and the free space
+  less, the total stays, see the second fix
 - `--summary -` lists the findings under the savings, the ten biggest kinds with their
   biggest examples. it only said how much they add up to
 
@@ -16,6 +18,9 @@
   name a line share it, a core, a GiB of ram and a GiB of disk cost the same in each of
   them. the clusters read through one proxmox datacenter manager share theirs the same way,
   and a bare `prod` under `clusters:` is one card for the `prod` of every datacenter
+- a datastore several clusters mount counted in full in each of them, so a GiB cost half or
+  a third of what it does and its free space showed up in each. it is counted once now: a
+  cluster has what its own vms hold there and a part of the rest by its cores
 - a name under `clusters:` that fits no cluster or host is logged. its card was left out of
   the total without a word
 

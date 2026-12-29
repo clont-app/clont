@@ -151,6 +151,9 @@ core, a GiB of ram and a GiB of disk cost the same in both. a host outside every
 takes its part too. the weights printed for a cluster are those of its part: one with
 little disk pays little for disk, so they can differ from the ones you wrote.
 
+a datastore both mount is counted once too: each has what its own vms hold on it, and the
+rest goes by cores.
+
 **a 2016 box and a 2024 box don't cost the same per core**, and one card for both hides
 the comparison you were after. so give a cluster its own lines where it differs. it pays
 a line it names itself, and the site's line is then for the other clusters alone: leave

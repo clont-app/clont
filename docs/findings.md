@@ -224,7 +224,8 @@ same per core, and a site average hides exactly the comparison you built the
 report for. so the card has two levels: the site card is the bill for the whole
 floor, a cluster card names the lines that are its own. every amount is charged
 once: the clusters that don't name a line share the site's, and a core or a GiB
-costs the same in each of them.
+costs the same in each of them. so is every datastore: of one that several clusters
+mount, each counts what its own vms hold there and a part of the rest by its cores.
 
 the lines are `hardware_capex` + `lifetime_months` (or a monthly
 `hardware_amortization`), `power_and_cooling`, `rack_and_network`, `licenses`,

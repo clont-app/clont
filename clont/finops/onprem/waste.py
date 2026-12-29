@@ -92,12 +92,10 @@ from clont.finops.onprem import backups, cns, gc, subscription, volumes
 from clont.finops.onprem.rates import allocate, node_rates
 from clont.providers.onprem.inventory import (
     CloneHistory,
-    Datastore,
     Pool,
     SiteInventory,
     Snapshot,
     Vm,
-    storage_capacity,
     vm_place,
 )
 from clont.providers.onprem.metrics import Usage
@@ -1252,20 +1250,15 @@ def site_storage_rate(priced: Iterable[tuple[Pool, dict]]) -> Decimal | None:
     """The site's mean $/GiB-month: all the pools' storage money over the GiB it buys.
 
     Weighted by capacity rather than averaged over pools, so a 10 TiB array is never
-    priced by a tiny cluster's rate. The divisor counts each array **once, by moref**: a
-    san mounted by three clusters sits in three pools, and summing the pools' capacity
-    would count it three times and leave the rate a third of the real one. Arrays nobody
-    mounts stay out of it — no pool's card is paying for their GiB. None when no pool
-    could be priced at all.
+    priced by a tiny cluster's rate. A san three clusters mount is in it once, each pool's
+    capacity has its own part of it. Arrays nobody mounts stay out — no pool's card is
+    paying for their GiB. None when no pool could be priced at all.
     """
-    money = Decimal(0)
-    arrays: dict[str, Datastore] = {}
-    for pool, result in priced:
+    money = capacity = Decimal(0)
+    for _, result in priced:
         gib = Decimal(str(result["capacity"]["storage_gib"]))
         money += Decimal(str(result["rates"]["storage_gib_month"])) * gib
-        for datastore in pool.datastores:
-            arrays[datastore.uid] = datastore
-    capacity = storage_capacity(arrays.values())
+        capacity += gib
     return money / capacity if capacity > 0 else None
 
 
