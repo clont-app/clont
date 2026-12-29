@@ -108,7 +108,7 @@ no python 3.12 (debian 12 has 3.11)? the image does the same, with the variables
 chmod 644 pve-root-ca.pem      # the container is not root
 docker run --rm -e CLONT_PVE_HOST -e CLONT_PVE_USER -e CLONT_PVE_PASSWORD \
   -e CLONT_PVE_CA_BUNDLE=/ca.pem -v $PWD/pve-root-ca.pem:/ca.pem:ro \
-  ghcr.io/clont-app/clont:0.7.3 run --once --summary -
+  ghcr.io/clont-app/clont:0.7.4 run --once --summary -
 ```
 
 below, `clont` is the one in the venv.
@@ -190,7 +190,7 @@ docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -v $PWD/pve-root-ca.pem:/etc/clont/pve-root-ca.pem:ro \
   -e LAB_PVE_TOKEN='...' \
-  ghcr.io/clont-app/clont:0.7.3
+  ghcr.io/clont-app/clont:0.7.4
 docker logs -f clont
 ```
 
