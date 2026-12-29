@@ -147,8 +147,12 @@ class OnPremProvider:
         self.backup_elsewhere: tuple[tuple[str, str, bool], ...] = ()
         # the other sites clont reads, a vcenter sharing an array with this one
         self._peers: list[tuple[str, Callable[[], SiteInventory]]] = []
-        # the other remotes of the same pdm: one card in the yaml, so they share it
+        # the other remotes of the same pdm: one card in the yaml, so they share it. and
+        # whether there are more that didn't come up
         self.beside: tuple[OnPremProvider, ...] = ()
+        self.beside_down = False
+        # when one of them asked for our pools and the read failed, and with what
+        self._failed: tuple[float, Exception] | None = None
         # the pass the cards were last worked out for, and the cards
         self._priced: tuple[SiteInventory, OnPremSite] | None = None
         # cluster cards that fit nothing, said once
@@ -180,11 +184,22 @@ class OnPremProvider:
         if self._site.default_card:
             # the built-in card is per host, so it scales with what the pass found
             return self._site.sized({pool.key: len(pool.hosts) for pool in pools})
-        others = [other.known_pools() for other in self.beside]
-        beside = [pool for found in others if found is not None for pool in found]
-        if None not in others:
-            self._warn_unmatched([*pools, *beside])
-        return self._site.spread(pools, beside)
+        found = {self.alias: pools} | {other.alias: other.known_pools() for other in self.beside}
+        # by alias, the order every remote has the pools in
+        floor = [pool for _, known in sorted(found.items()) for pool in known or ()]
+        if None not in found.values() and not self.beside_down and self.alias == min(found):
+            self._warn_unmatched(floor)
+        if len(floor) > 1 and self._site.rate_card.lines():
+            self._say_empty(pools)
+        return self._site.spread(pools, floor)
+
+    def _say_empty(self, pools: tuple[Pool, ...]) -> None:
+        for pool in pools:
+            if empty := [key for key, value in pool.capacity().items() if not value]:
+                log.info(
+                    "%s: %s has no %s in this pass, the others pay its part of the site card",
+                    self.alias, pool.key, ", ".join(empty),
+                )
 
     def _warn_unmatched(self, pools: list[Pool]) -> None:
         names = self._site.unmatched(pools)
@@ -202,13 +217,22 @@ class OnPremProvider:
     def known_pools(self) -> tuple[Pool, ...] | None:
         """the pools of the last pass, for a remote that shares our card. the first to ask
         reads them and our own pass finds it cached. none when that failed"""
-        if self._last is not None:
+        if self._last is not None and not self._sits_out():
             return self._last[1].pools
         try:
             return self.inventory().pools
         except Exception as exc:  # noqa: BLE001 - our own collectors report it as an error
-            log.warning("%s: not read, takes no part of the site card: %s", self.alias, exc)
+            if not self._sits_out():
+                self._failed = (self._clock(), exc)
+                log.warning(
+                    "%s: not read, takes no part of the site card: %s", self.alias, exc
+                )
             return None
+
+    def _sits_out(self) -> bool:
+        """a remote was priced without us just now. were we to answer after all, the card
+        would be charged for us on top"""
+        return self._failed is not None and self._clock() - self._failed[0] < self._ttl
 
     def authenticate(self) -> None:
         """Log in once and out again, to fail at startup rather than at the first pass."""
@@ -239,6 +263,8 @@ class OnPremProvider:
         the pass and both collectors want it, so paying for it twice an hour would be two
         logins and two walks of the whole vcenter for one set of numbers.
         """
+        if self._sits_out():
+            raise self._failed[1]
         if not refresh and self._last is not None:
             age = self._clock() - self._last[0]
             if age < self._ttl:

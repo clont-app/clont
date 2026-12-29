@@ -43,6 +43,9 @@ Storage stays pool-wide, the datastores are the cluster's: the shared card plus 
 node's, times weights.storage, over storage_gib. A node card with no iron to spread it
 on (a node the pass could not read) goes to the shared part, so the pool still pays for
 it. With no `nodes` this is the single-rate pool above, to the digit.
+
+`node_weights` splits the nodes' own cards when `weights` isn't for them: a cluster's part
+of a site card comes with weights worked out for that part alone.
 """
 
 from __future__ import annotations
@@ -76,7 +79,7 @@ _WEIGHT_SUM_TOLERANCE = Decimal("0.000001")
 def allocate(payload: dict) -> dict:
     """Charge one pool's vms against its rate card.
 
-    in : {hours_per_month, weights, rate_card, capacity, vms, nodes?}
+    in : {hours_per_month, weights, rate_card, capacity, vms, nodes?, node_weights?}
          a vm may name its `node`, a node is {rate_card, capacity: {vcpu, ram_gib}}
     out: {pool_monthly, rates, vms: {name: {provisioned, used, waste}},
           total_provisioned, total_used, headroom, allocated_ratio, overcommit}
@@ -85,6 +88,7 @@ def allocate(payload: dict) -> dict:
     """
     hours = _positive(payload.get("hours_per_month", HOURS_PER_MONTH), "hours_per_month")
     weights = _weights(payload.get("weights"))
+    node_weights = _weights(payload["node_weights"]) if payload.get("node_weights") else weights
     capacity = _capacity(payload.get("capacity") or {})
     raw_nodes = payload.get("nodes")
     if not raw_nodes:
@@ -95,14 +99,16 @@ def allocate(payload: dict) -> dict:
         shared = card_total(payload.get("rate_card") or {})
         placed, folded, spread = _nodes(raw_nodes)
         shared += spread
-    pool = shared + sum((own for own, _ in placed.values()), Decimal(0))
+    owned = sum((own for own, _ in placed.values()), Decimal(0))
+    pool = shared + owned
     if pool <= 0:
         raise ConfigError("rate card totals 0, nothing to allocate")
 
+    money = {key: shared * weights[key] + owned * node_weights[key] for key in _WEIGHTS}
     rates = {
-        "vcpu_hour": pool * weights["cpu"] / (capacity["vcpu"] * hours),
-        "ram_gib_hour": pool * weights["ram"] / (capacity["ram_gib"] * hours),
-        "storage_gib_month": pool * weights["storage"] / capacity["storage_gib"],
+        "vcpu_hour": money["cpu"] / (capacity["vcpu"] * hours),
+        "ram_gib_hour": money["ram"] / (capacity["ram_gib"] * hours),
+        "storage_gib_month": money["storage"] / capacity["storage_gib"],
     }
     shared_rates = {
         "vcpu_hour": shared * weights["cpu"] / (capacity["vcpu"] * hours),
@@ -112,9 +118,9 @@ def allocate(payload: dict) -> dict:
     per_node = {
         name: {
             "vcpu_hour": shared_rates["vcpu_hour"]
-            + own * weights["cpu"] / (iron["vcpu"] * hours),
+            + own * node_weights["cpu"] / (iron["vcpu"] * hours),
             "ram_gib_hour": shared_rates["ram_gib_hour"]
-            + own * weights["ram"] / (iron["ram_gib"] * hours),
+            + own * node_weights["ram"] / (iron["ram_gib"] * hours),
             "storage_gib_month": rates["storage_gib_month"],
         }
         for name, (own, iron) in placed.items()
@@ -160,7 +166,7 @@ def allocate(payload: dict) -> dict:
         "pool_monthly": float(pool),
         "hours_per_month": float(hours),
         # printed in the report next to every number they produced, they're arguable
-        "weights": {key: float(value) for key, value in weights.items()},
+        "weights": {key: float(value / pool) for key, value in money.items()},
         "capacity": {key: float(value) for key, value in capacity.items()},
         "rates": {key: float(value) for key, value in rates.items()},
         "vms": vms,

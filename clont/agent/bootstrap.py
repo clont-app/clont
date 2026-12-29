@@ -167,6 +167,7 @@ def _onprem_providers(sites: dict[str, OnPremSite]) -> list[Provider]:
         for provider in up:
             # the remotes of one pdm have one card between them
             provider.beside = tuple(other for other in up if other is not provider)
+            provider.beside_down = len(up) < len(members)
         providers.extend(up)
     _link_peers(providers, down)
     return providers

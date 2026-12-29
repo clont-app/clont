@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -16,7 +17,14 @@ from clont.finops.onprem.costs import OnPremCostCollector
 from clont.finops.onprem.rates import allocate, card_total, pool_monthly
 from clont.finops.onprem.waste import OnPremWasteCollector
 from clont.providers.onprem.history import Rebuilt
-from clont.providers.onprem.inventory import Datastore, Host, Pool, SiteInventory, Vm
+from clont.providers.onprem.inventory import (
+    Datastore,
+    Host,
+    Pool,
+    SiteInventory,
+    Vm,
+    build_site,
+)
 from clont.providers.onprem.provider import OnPremProvider
 
 DAY = date(2026, 12, 29)
@@ -64,9 +72,9 @@ def a_vm(uid, on_host, disk=100, running=True):
     )
 
 
-def cards(site, *pools, beside=()):
+def cards(site, *pools):
     """pool key -> the flat card it is priced on"""
-    out = site.spread(pools, beside)
+    out = site.spread(pools)
     return {pool.key: out.card_for(pool.key, pool.name)["rate_card"] for pool in pools}
 
 
@@ -255,6 +263,73 @@ def test_a_node_card_goes_where_its_host_is():
     assert got == {"DC0/prod": {"esx-1", "esx-3"}, "DC1/prod": {"esx-2"}}
 
 
+def test_a_node_card_keeps_only_its_own_datacenter_out_of_the_sites():
+    # `prod` is both clusters, the node with a card of its own is in one of them
+    first = a_pool("prod", dc="DC0")
+    second = replace(
+        a_pool("prod", dc="DC1"), hosts=(replace(first.hosts[0], name="esx-other"),)
+    )
+    nodes = {"esx-prod": {"hardware_amortization": 700}}
+    site = OnPremSite(rate_card=CARD, clusters={"prod": {"nodes": nodes}})
+    out = site.spread([first, second])
+    card = {p.key: out.card_for(p.key, p.name) for p in (first, second)}
+    assert card["DC0/prod"]["node_cards"] == {"esx-prod": {"hardware_amortization": 700}}
+    assert monthly(card["DC0/prod"]["rate_card"]) == pytest.approx(600)
+    # the site's 60000 / 60 of hardware is all on the other, it was on nobody
+    assert "node_cards" not in card["DC1/prod"]
+    assert monthly(card["DC1/prod"]["rate_card"]) == pytest.approx(1000 + 600)
+
+
+def test_a_core_costs_the_same_next_to_a_node_with_its_own_card():
+    lab = a_pool("lab", 16, 128, 9000)
+    lab = replace(lab, hosts=(*lab.hosts, replace(lab.hosts[0], name="esx-old")))
+    prod = a_pool("prod", 48, 384, 1000)
+    site = OnPremSite(rate_card=CARD, clusters={"lab": {"nodes": {"esx-old": {"support": 730}}}})
+    out = site.spread([lab, prod])
+    here, there = (
+        allocate(pool.allocation_payload(out.card_for(pool.key, pool.name)))
+        for pool in (lab, prod)
+    )
+    for key in ("vcpu_hour", "ram_gib_hour"):
+        assert here["shared_rates"][key] == pytest.approx(there["rates"][key])
+    # the node's own 730 a month is on its 16 cores, by the site's weights and not by the
+    # ones the lab's part of the site card came out with
+    old = here["nodes"]["esx-old"]["rates"]["vcpu_hour"] - here["shared_rates"]["vcpu_hour"]
+    assert old == pytest.approx(0.5 / 16)
+    assert here["pool_monthly"] + there["pool_monthly"] == pytest.approx(2200 + 730)
+    assert sum(here["weights"].values()) == pytest.approx(1)
+
+
+def test_a_gib_on_a_shared_san_costs_what_the_san_does():
+    hosts = {
+        f"host-{n}": {
+            "name": f"esx-{n}", "hardware.cpuInfo.numCpuCores": 16 * n,
+            "hardware.memorySize": 128 * n * 1024**3, "datastore": ["san"], "vm": [f"vm-{n}"],
+        }
+        for n in (1, 3)
+    }
+    san = {"san": {"name": "san", "summary.capacity": 2000 * 1024**3,
+                   "summary.freeSpace": 1200 * 1024**3}}
+    vms = {
+        f"vm-{n}": {
+            "name": f"vm-{n}", "summary.storage.committed": gib * 1024**3, "datastore": ["san"],
+        }
+        for n, gib in ((1, 600), (3, 200))
+    }
+    pools = build_site({}, hosts, san, vms).pools
+    got = rates(OnPremSite(rate_card=CARD), *pools)
+    # 0.2 of 2200 for 2000 gib, and not over the 4000 the two would count
+    assert [rate["storage_gib_month"] for rate in got.values()] == [pytest.approx(0.22)] * 2
+    # a card each: twice the money for the same san, whoever pays for which part
+    each = OnPremSite(clusters={pool.key: {"rate_card": CARD} for pool in pools})
+    paid = [
+        rate["storage_gib_month"] * float(pool.capacity()["storage_gib"])
+        for pool, rate in zip(pools, rates(each, *pools).values(), strict=True)
+    ]
+    assert paid == [pytest.approx(440)] * 2
+    assert sum(float(p.capacity()["storage_gib"]) for p in pools) == pytest.approx(2000)
+
+
 def test_cards_that_fit_nothing_are_named():
     site = OnPremSite(
         rate_card=CARD, clusters={"prod": {}, "DC0/dev": {}, "Prod": {}, "DC1/dev": {}}
@@ -283,7 +358,8 @@ class Session:
         self._owner.reads += 1
         if isinstance(self._owner.found, Exception):
             raise self._owner.found
-        return self._owner.found
+        # every pass builds its own
+        return replace(self._owner.found)
 
     def history(self, _site, _days):
         return Rebuilt()
@@ -356,12 +432,25 @@ def test_a_site_with_no_clusters_says_it_found_nothing(caplog):
     assert "found: nothing" in caplog.text
 
 
+def test_a_cluster_with_nothing_to_price_it_by_is_said(caplog):
+    got = provider(a_pool("prod"), a_pool("dark", disk=0))
+    with caplog.at_level(logging.INFO):
+        assert got.inventory() and got.site
+    assert "DC0/dark has no storage_gib in this pass, the others pay its part" in caplog.text
+    # one cluster has nobody to put it on
+    caplog.clear()
+    alone = provider(a_pool("dark", disk=0))
+    with caplog.at_level(logging.INFO):
+        assert alone.inventory() and alone.site
+    assert "the others pay" not in caplog.text
+
+
 # --- one pdm, a remote a provider, one card ---
 
 
-def remotes(**pools):
+def remotes(clock=None, site=None, **pools):
     made = [
-        provider(pool, alias=f"lab/{name}", remote=name, inventory=PDM)
+        provider(pool, alias=f"lab/{name}", remote=name, inventory=PDM, clock=clock, **site or {})
         for name, pool in pools.items()
     ]
     for one in made:
@@ -395,14 +484,58 @@ def test_a_remote_never_read_takes_no_part(caplog):
     assert b.reads == 1
 
 
+def test_a_remote_that_failed_the_first_stays_out_of_the_whole_pass(caplog):
+    now = [0.0]
+    a, b = remotes(lambda: now[0], a=a_pool("a", dc=None), b=a_pool("b", dc=None))
+    up, b.found = b.found, ConfigError("no route to host")
+    with caplog.at_level(logging.WARNING):
+        assert total(a) == pytest.approx(2200 * DAY_SHARE, abs=0.03)
+        # back a second later, but the first was priced as if it were alone
+        b.found = up
+        with pytest.raises(ConfigError, match="no route to host"):
+            total(b)
+    assert b.reads == 1
+    assert caplog.text.count("takes no part of the site card") == 1
+    now[0] = 10_000
+    assert total(a) == total(b) == pytest.approx(1100 * DAY_SHARE, abs=0.03)
+
+
+def test_a_node_card_is_charged_to_one_of_two_remotes_with_the_same_names():
+    # two standalone nodes left at their default name
+    site = {"rate_card": CARD, "clusters": {"pve": {"nodes": {"esx-pve": {"support": 500}}}}}
+    made = remotes(site=site, a=a_pool("pve", dc=None), b=a_pool("pve", dc=None))
+    assert [total(one) for one in made] == [
+        pytest.approx((1100 + 500) * DAY_SHARE, abs=0.03),
+        pytest.approx(1100 * DAY_SHARE, abs=0.03),
+    ]
+
+
+def test_a_card_that_fits_no_remote_is_said_once_for_all_of_them(caplog):
+    site = {"rate_card": CARD, "clusters": {"prdo": {"rate_card": {"licenses": 10}}}}
+    pools = {name: a_pool(name, dc=None) for name in ("b", "a")}
+    with caplog.at_level(logging.WARNING):
+        for one in remotes(site=site, **pools):
+            total(one)
+    assert caplog.text.count("has a card for prdo") == 1
+    assert "found: a, b" in caplog.text
+
+
+def test_a_card_for_a_remote_that_never_came_up_is_no_typo(caplog):
+    site = {"rate_card": CARD, "clusters": {"far": {"rate_card": {"licenses": 10}}}}
+    made = remotes(site=site, a=a_pool("a", dc=None), b=a_pool("b", dc=None))
+    with caplog.at_level(logging.WARNING):
+        for one in made:
+            one.beside_down = True
+            total(one)
+    assert "clusters:" not in caplog.text
+
+
 def test_a_cluster_of_another_remote_is_no_typo(caplog):
     cluster_cards = {"a": {"rate_card": {"licenses": 10}}, "b": {"rate_card": {"licenses": 20}}}
-    made = [
-        provider(a_pool(name, dc=None), alias=f"lab/{name}", remote=name, inventory=PDM,
-                 rate_card=CARD, clusters=cluster_cards)
-        for name in ("a", "b")
-    ]
-    made[0].beside, made[1].beside = (made[1],), (made[0],)
+    made = remotes(
+        site={"rate_card": CARD, "clusters": cluster_cards},
+        a=a_pool("a", dc=None), b=a_pool("b", dc=None),
+    )
     with caplog.at_level(logging.WARNING):
         got = [float(card_total(one.inventory() and one.site.card_for(n, n)["rate_card"]))
                for n, one in zip("ab", made, strict=True)]
@@ -422,5 +555,9 @@ def test_bootstrap_puts_the_remotes_of_one_pdm_beside_each_other(monkeypatch):
         "lab": OnPremSite(inventory=PDM, rate_card=CARD),
         "dc1": OnPremSite(inventory=VSPHERE, rate_card=CARD),
     }
-    up = {p.alias: [o.alias for o in p.beside] for p in bootstrap._onprem_providers(sites)}
-    assert up == {"lab/a": ["lab/b"], "lab/b": ["lab/a"], "dc1": []}
+    up = {
+        p.alias: ([o.alias for o in p.beside], p.beside_down)
+        for p in bootstrap._onprem_providers(sites)
+    }
+    # and one of the pdm's is missing
+    assert up == {"lab/a": (["lab/b"], True), "lab/b": (["lab/a"], True), "dc1": ([], False)}

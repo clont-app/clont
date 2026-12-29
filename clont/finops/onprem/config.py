@@ -193,6 +193,8 @@ class ClusterConfig(_Model):
     weights: Weights | None = None
     # mixed hardware: node name -> the lines that are that node's own
     nodes: dict[str, RateCard] = Field(default_factory=dict)
+    # set only by `spread`, never from yaml: its `weights` are for the shared part alone
+    _node_weights: Weights | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _node_names(self) -> ClusterConfig:
@@ -422,43 +424,48 @@ class OnPremSite(_Model):
         }
         return self.model_copy(update={"clusters": clusters})
 
-    def spread(self, pools: Sequence[Pool], beside: Sequence[Pool] = ()) -> OnPremSite:
+    def spread(self, pools: Sequence[Pool], floor: Sequence[Pool] = ()) -> OnPremSite:
         """this config with every amount charged once: each pool a pass found gets a card of
         its own, with its part of the lines it shares. see the module doc
 
-        `beside` are pools another provider prices off the same config, the other remotes
-        of one pdm: they take their part here and get their card there"""
+        `floor` is every pool on this config when another provider prices some of them, the
+        remotes of one pdm: ours among them, in an order all of them agree on"""
         # no capacity is no price: a part put on it would be missing from the total
-        floor = [pool for pool in (*pools, *beside) if all(pool.capacity().values())]
+        floor = [pool for pool in floor or pools if all(pool.capacity().values())]
         if len(floor) < 2:
             return self
+        cards = [(pool, self._own(pool, floor)) for pool in floor]
         site = self.rate_card.lines()
         whole = {
-            line: _together(p for p in floor if line not in self._own(p).named()) for line in site
+            line: _together(pool for pool, own in cards if line not in own.named())
+            for line in site
         }
         clusters = {}
-        for pool in pools:
-            # a bare name is that cluster in every datacenter, so there may be several
-            same = [p for p in floor if self._entry(p) == self._entry(pool)]
-            if not any(p is pool for p in same):
+        for pool, own in cards:
+            if not any(pool is mine for mine in pools):
                 continue
-            own = self._own(pool)
             bills = [(line, site[line], whole[line]) for line in site if line not in own.named()]
-            ours = _together(same)
-            bills += [(line, amount, ours) for line, amount in own.rate_card.lines().items()]
+            # a bare name is that cluster in every datacenter, one card for all of them
+            same = _together(p for p in floor if self._entry(p) == self._entry(pool))
+            bills += [(line, amount, same) for line, amount in own.rate_card.lines().items()]
             card, weights = _share(pool, bills, self.weights)
             clusters[pool.key] = ClusterConfig(
-                rate_card=card,
-                # the nodes' own cards aren't in `weights`, a pool with them keeps the site's
-                weights=own.weights or (None if own.nodes else weights),
-                nodes={n: c for n, c in own.nodes.items() if self._home(n, same) is pool},
+                rate_card=card, weights=own.weights or weights, nodes=own.nodes
             )
+            clusters[pool.key]._node_weights = own.weights or self.weights
         return self.model_copy(update={"rate_card": RateCard(), "clusters": clusters})
 
-    @staticmethod
-    def _home(node: str, pools: list[Pool]) -> Pool:
-        # a card for a node nobody has is still paid, by the first
-        return next((p for p in pools if node in {h.name for h in p.hosts}), pools[0])
+    def _own(self, pool: Pool, floor: Sequence[Pool]) -> ClusterConfig:
+        """the cluster's entry with the node cards that are this pool's: a card goes with its
+        host, and one for a node nobody has is still paid, by the first of that name"""
+        own = self.clusters.get(self._entry(pool)) or ClusterConfig()
+        same = [p for p in floor if self._entry(p) == self._entry(pool)]
+
+        def home(node: str) -> Pool:
+            return next((p for p in same if node in {h.name for h in p.hosts}), same[0])
+
+        nodes = {name: card for name, card in own.nodes.items() if home(name) is pool}
+        return own.model_copy(update={"nodes": nodes})
 
     def unmatched(self, pools: Iterable[Pool]) -> list[str]:
         """cluster cards none of the pools takes: a typo, or a cluster gone"""
@@ -467,9 +474,6 @@ class OnPremSite(_Model):
     def _entry(self, pool: Pool) -> str:
         # same rule as `card_for`, a qualified name wins
         return pool.key if pool.key in self.clusters else pool.name
-
-    def _own(self, pool: Pool) -> ClusterConfig:
-        return self.clusters.get(self._entry(pool)) or ClusterConfig()
 
     def pool(self, cluster: str) -> dict[str, dict[str, Decimal]]:
         """The flat card + weights for one cluster, ready for `allocate()`.
@@ -485,6 +489,7 @@ class OnPremSite(_Model):
         return {
             "rate_card": shared.lines(),
             "weights": weights,
+            "node_weights": (own._node_weights or own.weights or self.weights).model_dump(),
             # `Pool.allocation_payload` puts each next to its node's iron
             "node_cards": {name: card.lines() for name, card in nodes.items()},
         }

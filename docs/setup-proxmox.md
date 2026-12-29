@@ -492,11 +492,12 @@ onprem:
 - the card is charged once and the clusters share it, a core or a GiB costs the same in
   each. one that differs gets its own lines under `clusters:`, as in
   [setup-onprem.md](setup-onprem.md#3-write-the-rate-card). a remote that didn't answer
-  when clont started takes no part.
+  when clont started takes no part. one that is gone later keeps its part until clont
+  starts again, the others don't get dearer for it.
 - pdm passes on less than a node does: no node report, no storage config. so every disk
   is billed its size, at most what its storage has in use, no leftover volume is judged
-  except `unused-disk`, and two ids on one pool count twice. read the cluster directly
-  when that matters.
+  except `unused-disk`, and two ids on one pool count twice, as does a storage two of the
+  clusters share. read the cluster directly when that matters.
 - history starts when the remote was added to pdm.
 - a `backup:` block needs `remotes:` with the one cluster that pbs backs up.
 
