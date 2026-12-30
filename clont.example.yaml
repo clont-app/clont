@@ -306,6 +306,10 @@ channels:
     webhook_url: https://discord.com/api/webhooks/XXX/YYY
     min_severity: warn
 
+  # teams:
+  #   webhook_url: https://example.invalid/teams-workflow
+  #   min_severity: warn
+
   telegram:
     bot_token: "123456:ABC-DEF..."
     chat_id: "-1001234567890"
@@ -315,7 +319,7 @@ channels:
   # condition. unset = memory only
   state_file: /var/lib/clont/alert-state.json
 
-  # named extra channels, one slack/discord/telegram each, only reached by a route
+  # named extra channels, one slack/discord/telegram/teams each, only reached by a route
   # destinations:
   #   payments:
   #     slack: {webhook_url: https://hooks.slack.com/services/AAA/BBB/CCC}
@@ -323,7 +327,7 @@ channels:
   #     telegram: {bot_token: "123456:ABC-DEF...", chat_id: "-1009876543210"}
 
   # who gets what. the log gets everything, a matching route sends only to its
-  # destinations (first match wins), no match goes to slack/discord/telegram above.
+  # destinations (first match wins), no match goes to slack/discord/telegram/teams above.
   # match keys: kind, account, cloud, owner, place. strings or lists, globs ok
   # routing:
   #   owner_tags: [team, owner]     # owner = first non-blank of these tags, else the vm folder

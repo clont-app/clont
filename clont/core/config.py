@@ -86,6 +86,12 @@ class DiscordConfig(_Model):
     repeat_hours: float | None = None
 
 
+class TeamsConfig(_Model):
+    webhook_url: str
+    min_severity: EventSeverity = EventSeverity.WARN
+    repeat_hours: float | None = None
+
+
 class TelegramConfig(_Model):
     bot_token: str
     chat_id: str
@@ -98,20 +104,21 @@ class DestinationConfig(_Model):
 
     slack: SlackConfig | None = None
     discord: DiscordConfig | None = None
+    teams: TeamsConfig | None = None
     telegram: TelegramConfig | None = None
 
     @model_validator(mode="after")
     def _exactly_one(self) -> DestinationConfig:
-        set_ = [n for n in ("slack", "discord", "telegram") if getattr(self, n) is not None]
+        set_ = [n for n in ("slack", "discord", "telegram", "teams") if getattr(self, n) is not None]
         if len(set_) != 1:
             raise ValueError(
-                f"a destination needs exactly one of slack/discord/telegram, got {set_ or 'none'}"
+                f"a destination needs exactly one of slack/discord/telegram/teams, got {set_ or 'none'}"
             )
         return self
 
     @property
     def kind(self) -> str:
-        return next(n for n in ("slack", "discord", "telegram") if getattr(self, n) is not None)
+        return next(n for n in ("slack", "discord", "telegram", "teams") if getattr(self, n) is not None)
 
 
 MATCH_KEYS = ("kind", "account", "cloud", "owner", "place")
@@ -156,6 +163,7 @@ class ChannelsConfig(_Model):
     log: LogConfig = Field(default_factory=LogConfig)   # always on
     slack: SlackConfig | None = None
     discord: DiscordConfig | None = None
+    teams: TeamsConfig | None = None
     telegram: TelegramConfig | None = None
     # where last-sent times live so a restart doesn't re-alert. unset = memory only
     state_file: str | None = None
@@ -631,6 +639,8 @@ channels:
   #   repeat_hours: 24
   # discord:
   #   webhook_url: https://discord.com/api/webhooks/XXX/YYY
+  # teams:
+  #   webhook_url: https://example.invalid/teams-workflow
   # telegram:
   #   bot_token: "123456:ABC-DEF..."
   #   chat_id: "-1001234567890"
