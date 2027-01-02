@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from clont.cli import run as run_mod
 from clont.cli.app import app
+from clont.core.config import CHANNEL_KINDS, DestinationConfig
 from clont.core.errors import AuthError
 
 runner = CliRunner()
@@ -61,6 +62,20 @@ def test_config_check_defaults_to_log_only(tmp_path):
     assert result.exit_code == 0, result.output
     assert "channels: log;" in result.output
     assert "none" in result.output          # no AWS accounts
+
+
+def test_config_check_names_every_channel(tmp_path):
+    hook = "{webhook_url: https://hook.test/x}"
+    cfg = _write_config(
+        tmp_path,
+        f"channels:\n  slack: {hook}\n  discord: {hook}\n  teams: {hook}\n"
+        "  telegram: {bot_token: t, chat_id: c}\n",
+    )
+    result = runner.invoke(app, ["config", "check", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "channels: log+slack+discord+telegram+teams;" in result.output
+    # a channel that isn't in the one list would be off without a word
+    assert set(CHANNEL_KINDS) == set(DestinationConfig.model_fields)
 
 
 def test_config_check_invalid_exits_nonzero(tmp_path):

@@ -18,8 +18,8 @@ from clont.channels.base import AbstractChannel
 from clont.channels.discord import DiscordChannel
 from clont.channels.log import LogChannel
 from clont.channels.slack import SlackChannel
-from clont.channels.telegram import TelegramChannel
 from clont.channels.teams import TeamsChannel
+from clont.channels.telegram import TelegramChannel
 from clont.core.config import (
     ChannelsConfig,
     DiscordConfig,
@@ -117,6 +117,20 @@ def test_teams_severity_repeat_and_resolution(capture):
     assert "instance i-123 at 99%" in text
     assert ch.send(_event(EventSeverity.CRITICAL)) is True
     assert len(capture) == 3
+
+
+def test_teams_lines_dont_run_together(capture):
+    # one break is a space in teams, in a list two would indent the next item
+    steps = "no export. two steps:\n1. make one\n2. let clont read it\nno yaml change"
+    ch = TeamsChannel("https://teams.test/hook", min_severity=EventSeverity.WARN)
+    ch.send(_event(message=steps))
+    ch.resolve_absent(set(), 1)
+    texts = [p["attachments"][0]["content"]["body"][1]["text"] for _, p in capture]
+    want = "no export. two steps:\n\n1. make one\n2. let clont read it\n\nno yaml change"
+    assert texts[0] == want
+    was, lasted, rest = texts[1].split("\n\n", 2)
+    assert was.startswith("was: warn, fired ") and lasted.startswith("lasted: ")
+    assert rest == want
 
 
 def test_build_teams_shared_and_named_destination(capture):

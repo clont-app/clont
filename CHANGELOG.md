@@ -1,5 +1,12 @@
 # changelog
 
+## unreleased
+
+### features
+
+- microsoft teams as a channel, shared or as a destination for routes: `channels.teams` with the
+  url of a workflow (thanks @ggtom1)
+
 ## 0.7.4
 
 ### changes

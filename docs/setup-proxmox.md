@@ -205,7 +205,7 @@ helm install clont oci://ghcr.io/clont-app/charts/clont -n clont -f values-proxm
 helm test clont -n clont       # checks the config the pod mounted, no api calls
 ```
 
-slack, discord and telegram are the same as everywhere:
+slack, teams, discord and telegram are the same as everywhere:
 [setup-onprem.md](setup-onprem.md#8-notifications).
 
 that's the whole setup. the rest of this page is how clont reads a cluster and what

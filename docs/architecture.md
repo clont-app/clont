@@ -5,7 +5,7 @@
 a long-running, **read-only** monitoring + finops **agent**. it assumes a
 read-only role in your cloud accounts, reads your own hypervisors and kubernetes
 clusters the same way, runs a `collect → detect → dispatch` loop, and delivers
-decisions to chat (slack / discord / telegram) — not dashboards.
+decisions to chat (slack / teams / discord / telegram) — not dashboards.
 
 it is **not** a metrics store, a rules engine or an apm. it's a thing that
 notices something and tells you, and it gets smarter as you opt into higher tiers.
@@ -34,7 +34,7 @@ notices something and tells you, and it gets smarter as you opt into higher tier
 collect / query (read-only)
    → detect: pluggable sink — local evaluator  OR  remote uploader
    → events (made locally  OR  returned from clont cloud)
-   → dispatch → channels (log / slack / discord / telegram)
+   → dispatch → channels (log / slack / teams / discord / telegram)
 ```
 
 where that lives today:

@@ -24,15 +24,7 @@ def check(
         typer.echo(f"config invalid: {exc}")
         raise typer.Exit(code=1) from exc
 
-    enabled = [
-        name
-        for name, val in (
-            ("slack", c.channels.slack),
-            ("discord", c.channels.discord),
-            ("telegram", c.channels.telegram),
-        )
-        if val is not None
-    ]
+    enabled = [name for name in cfg.CHANNEL_KINDS if getattr(c.channels, name) is not None]
     accounts = ", ".join(c.aws) if c.aws else "none"
     routed = ""
     if c.channels.destinations:

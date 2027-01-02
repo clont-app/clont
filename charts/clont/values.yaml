@@ -9,7 +9,7 @@ fullnameOverride: ""
 
 # clont.yaml itself, rendered into a ConfigMap and mounted at /etc/clont
 # every key is the one documented in clont.example.yaml — nothing is renamed here
-# anything secret (slack/discord webhook, telegram token, api.api_key, a vsphere
+# anything secret (slack/teams/discord webhook, telegram token, api.api_key, a vsphere
 # password, a proxmox token) does NOT belong in here: see `existingSecret` below
 config:
   interval_seconds: 300

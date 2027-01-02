@@ -307,7 +307,7 @@ channels:
     min_severity: warn
 
   # teams:
-  #   webhook_url: https://example.invalid/teams-workflow
+  #   webhook_url: https://XXX.environment.api.powerplatform.com/...&sig=YYY
   #   min_severity: warn
 
   telegram:

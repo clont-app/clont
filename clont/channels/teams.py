@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from clont.channels._http import post_json
 from clont.channels.base import AbstractChannel, resolved_lines
 from clont.channels.state import Sent, SentStore
 from clont.events.models import Event, EventSeverity
+
+_ITEM = re.compile(r"(?:\d+\.|-) ")
+
+
+def _breaks(text: str) -> str:
+    """teams needs two breaks for a new line, inside a list just one"""
+    lines = [line for line in text.splitlines() if line.strip()]
+    out = lines[:1]
+    for prev, line in pairwise(lines):
+        out += ["\n" if _ITEM.match(prev) and _ITEM.match(line) else "\n\n", line]
+    return "".join(out)
 
 
 class TeamsChannel(AbstractChannel):
@@ -33,7 +46,7 @@ class TeamsChannel(AbstractChannel):
             "version": "1.2",
             "body": [
                 {"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": True},
-                {"type": "TextBlock", "text": message, "wrap": True},
+                {"type": "TextBlock", "text": _breaks(message), "wrap": True},
             ],
         }
         attachment = {

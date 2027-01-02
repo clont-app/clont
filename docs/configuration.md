@@ -347,9 +347,10 @@ kubernetes:
 - `repeat_hours` (float, default `3.0`) — re-log a standing problem at most this often.
 - `min_severity` (enum, default `info`) — drop anything below this.
 
-**`channels.slack` / `channels.discord` / `channels.telegram` / `channels.teams`** — all optional
+**`channels.slack` / `channels.teams` / `channels.discord` / `channels.telegram`** — all optional
 
-- `webhook_url` (str, **required** for slack, discord & teams) — incoming webhook url. For Microsoft Teams, use the HTTP POST URL from the Workflows trigger **When a Teams webhook request is received**. Alerts and resolutions arrive as Adaptive Cards.
+- `webhook_url` (str, **required** for slack, teams & discord) — incoming webhook url. for teams
+  it's the url of a workflow, see [setup-onprem.md](setup-onprem.md#8-notifications).
 - `bot_token` (str, **required** for telegram) — from @BotFather.
 - `chat_id` (str, **required** for telegram) — target chat / channel / group.
 - `min_severity` (enum, default `warn`) — drop anything below this.

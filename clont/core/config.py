@@ -99,6 +99,9 @@ class TelegramConfig(_Model):
     repeat_hours: float | None = None
 
 
+CHANNEL_KINDS = ("slack", "discord", "telegram", "teams")  # the log is always on, so not here
+
+
 class DestinationConfig(_Model):
     """A named extra place to send alerts, exactly one channel type."""
 
@@ -109,16 +112,17 @@ class DestinationConfig(_Model):
 
     @model_validator(mode="after")
     def _exactly_one(self) -> DestinationConfig:
-        set_ = [n for n in ("slack", "discord", "telegram", "teams") if getattr(self, n) is not None]
+        set_ = [n for n in CHANNEL_KINDS if getattr(self, n) is not None]
         if len(set_) != 1:
             raise ValueError(
-                f"a destination needs exactly one of slack/discord/telegram/teams, got {set_ or 'none'}"
+                f"a destination needs exactly one of {'/'.join(CHANNEL_KINDS)}, "
+                f"got {set_ or 'none'}"
             )
         return self
 
     @property
     def kind(self) -> str:
-        return next(n for n in ("slack", "discord", "telegram", "teams") if getattr(self, n) is not None)
+        return next(n for n in CHANNEL_KINDS if getattr(self, n) is not None)
 
 
 MATCH_KEYS = ("kind", "account", "cloud", "owner", "place")
@@ -640,7 +644,7 @@ channels:
   # discord:
   #   webhook_url: https://discord.com/api/webhooks/XXX/YYY
   # teams:
-  #   webhook_url: https://example.invalid/teams-workflow
+  #   webhook_url: https://XXX.environment.api.powerplatform.com/...&sig=YYY
   # telegram:
   #   bot_token: "123456:ABC-DEF..."
   #   chat_id: "-1001234567890"

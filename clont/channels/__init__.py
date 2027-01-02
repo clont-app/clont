@@ -12,7 +12,7 @@ from clont.channels.slack import SlackChannel
 from clont.channels.state import SentStore
 from clont.channels.teams import TeamsChannel
 from clont.channels.telegram import TelegramChannel
-from clont.core.config import ChannelsConfig
+from clont.core.config import CHANNEL_KINDS, ChannelsConfig
 
 
 def _repeat(hours: float | None) -> timedelta | None:
@@ -51,7 +51,7 @@ def build(config: ChannelsConfig) -> Router:
     )
     shared = [
         _notify(kind, section, store)
-        for kind in ("slack", "discord", "telegram", "teams")
+        for kind in CHANNEL_KINDS
         if (section := getattr(config, kind)) is not None
     ]
     # own name per destination, e.g. slack:payments, so its sent state stays its own

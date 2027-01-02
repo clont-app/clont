@@ -15,7 +15,7 @@ collect (read-only) ──► detect ──► events ──► send to channels
    cycle.
 3. **dispatch.** hand every event to its channels: the log always, then the
    destinations of the first matching route in `channels.routing`, or the shared
-   slack/discord/telegram when no route matches (see
+   slack/teams/discord/telegram when no route matches (see
    [configuration.md](configuration.md)). each channel decides for itself with
    two knobs:
    - **`min_severity`** — ignore anything below this.
@@ -27,7 +27,7 @@ collect (read-only) ──► detect ──► events ──► send to channels
 same rule everywhere, only the defaults differ:
 
 - **log** (always on) — floor `info`, re-logs a standing problem every ~3h.
-- **slack / discord / telegram** — floor `warn`, fire once, repeat only if you
+- **slack / teams / discord / telegram** — floor `warn`, fire once, repeat only if you
   set `repeat_hours`.
 
 so a brand new `critical` hits the log and every notifier at once. while it's

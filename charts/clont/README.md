@@ -86,7 +86,7 @@ them. three ways in, pick one:
 | `existingConfigMap: name` | your ConfigMap, key `clont.yaml` |
 | `existingSecret: name` | your Secret, key `clont.yaml` |
 
-**secrets go in a Secret.** slack/discord webhooks, a telegram token and
+**secrets go in a Secret.** slack/teams/discord webhooks, a telegram token and
 `api.api_key` live inside that yaml, so a config carrying them belongs in
 `existingSecret`, not in `values.yaml`. a vsphere password or a proxmox token is the
 exception — `inventory.password_env` names an env var, which `env:` fills from a

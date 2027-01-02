@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "clont"
 dynamic = ["version"]
-description = "Find idle and wasted VMware, Proxmox, AWS and Kubernetes resources. Read-only, runs on your own box, pings Slack, Discord or Telegram"
+description = "Find idle and wasted VMware, Proxmox, AWS and Kubernetes resources. Read-only, runs on your own box, pings Slack, Teams, Discord or Telegram"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

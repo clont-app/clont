@@ -13,7 +13,7 @@ minutes, most of it waiting for aws.
   do steps 1 and 2 for you)
 - somewhere to run a small container later: a linux box with docker, or a
   kubernetes cluster. step 3 only needs python 3.12+ on your laptop.
-- a slack / discord / telegram webhook if you want pings, step 6
+- a slack / teams / discord / telegram webhook if you want pings, step 6
 
 ## words used below
 
@@ -317,6 +317,7 @@ channels:
 
 a slack webhook comes from a slack app → incoming webhooks → add to a channel.
 for telegram, talk to `@BotFather` for the token and add the bot to the chat.
+microsoft teams: [where its url comes from](setup-onprem.md#8-notifications).
 
 re-run step 5 after editing — a message should land in the channel.
 

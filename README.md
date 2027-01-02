@@ -14,8 +14,8 @@ point clont at vcenter or a proxmox ve cluster and it lists what each vm and con
 costs a month, and what you pay for and don't use: hosts powered on with no vms, hosts switched off but still in the cluster, idle and
 oversized vms, powered-off vms still holding disk, disks nobody points at and old
 snapshots — each with a monthly dollar figure from your own rate card. the zombie disk
-hunt you do in rvtools or a shell today, every day, with a ping on slack / discord /
-telegram.
+hunt you do in rvtools or a shell today, every day, with a ping on slack / teams /
+discord / telegram.
 
 aws and kubernetes get the same treatment: unattached volumes, idle nat gateways
 and load balancers, forgotten snapshots. every call clont makes is a `describe` /
@@ -73,7 +73,7 @@ see [docs/architecture.md](docs/architecture.md).
   watches kubernetes, komiser mostly lists cloud resources.
 - **read-only, on your own box.** vantage and cloudzero are hosted, your billing
   data goes to them.
-- **runs on a schedule and pings you** on slack / discord / telegram. cloud
+- **runs on a schedule and pings you** on slack / teams / discord / telegram. cloud
   custodian is a policy engine, you write the rules yourself.
 - **open source, `pip install clont`**, one scan in a minute.
 
@@ -276,8 +276,8 @@ how each one works: [docs/findings.md](docs/findings.md).
   config, cents a month) and `ce:GetCostAndUsage` (left out on purpose). with the
   code defaults clont makes **no billed api call at all**.
 - **credentials refresh themselves** — the agent survives expiry without a restart.
-- **channels** — log (always on) plus slack, discord and telegram, each with its
-  own severity floor and repeat throttle. set `channels.state_file` and a
+- **channels** — log (always on) plus slack, microsoft teams, discord and telegram,
+  each with its own severity floor and repeat throttle. set `channels.state_file` and a
   restart doesn't re-alert everything still open. when a warn/critical alert
   clears, clont sends a "resolved" line that names it, its severity, when it
   fired and how long it lasted. `channels.routing` sends an alert to the team

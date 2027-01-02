@@ -365,6 +365,15 @@ a webhook comes from a slack app → incoming webhooks. **a config with a webhoo
 in it is a secret** — on kubernetes put the whole yaml in a Secret and point
 `existingSecret` at it.
 
+microsoft teams takes the same fields under `teams:`. its url comes from a workflow: `...` next
+to the channel → workflows → `Send webhook alerts to a channel` → save, copy the url.
+
+- the workflow has to take calls from anyone, clont can't sign in to microsoft. so the url is
+  all it takes to post there
+- an old `webhook.office.com` or `logic.azure.com` url is dead, make a new one
+- teams answers ok before it posts. if clont logs no error and nothing shows up, look at the
+  workflow's run history
+
 ## 9. what to tune once it runs
 
 - **`finops.onprem_min_savings_usd`** (1) — below this, a finding is noise.

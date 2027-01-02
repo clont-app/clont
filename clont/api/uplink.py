@@ -1,7 +1,7 @@
 """The API uplink: ship a cycle's batch to the clont server, dispatch its reply.
 
 Two-way by necessity: channel tokens never leave the agent box, so the server
-can't notify Slack/Discord/Telegram itself — any forecast/recommendation it
+can't notify Slack/Discord/Telegram/Teams itself — any forecast/recommendation it
 computes rides home on the POST response and is dispatched through the agent's
 own channels.
 

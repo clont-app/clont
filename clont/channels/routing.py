@@ -2,8 +2,8 @@
 
 The log channel gets everything. An event that matches a route goes only to that
 route's destinations, the first matching route wins. An event no route matches goes to
-the shared channels (the top-level slack/discord/telegram), which is how clont behaved
-before routing existed.
+the shared channels (the top-level slack/discord/telegram/teams), which is how clont
+behaved before routing existed.
 
 Match keys, all case-insensitive, globs allowed, a list is any-of:
 
