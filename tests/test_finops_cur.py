@@ -982,3 +982,42 @@ def test_cur2_parquet_export_fails_loudly():
 
     with pytest.raises(RuntimeError, match="gzip csv only"):
         _collect(_FakeProvider(_FakeS3(_cur2_objects([], data=data))))
+
+
+def test_capacity_mode_advice_survives_the_first_days_of_a_month():
+    def hourly(**tables: list[date]) -> bytes:
+        rows = [
+            f"{d}T{h:02d}:00:00Z,2.25,USD,Usage,111,Amazon DynamoDB,WriteRequestUnits,3600000,"
+            f"arn:aws:dynamodb:us-east-1:111:table/{table}"
+            for table, days in tables.items()
+            for d in days
+            for h in range(24)
+        ]
+        header = (
+            "lineItem/UsageStartDate,lineItem/UnblendedCost,lineItem/CurrencyCode,"
+            "lineItem/LineItemType,lineItem/UsageAccountId,product/ProductName,"
+            "lineItem/UsageType,lineItem/UsageAmount,lineItem/ResourceId"
+        )
+        return gzip.compress("\n".join([header, *rows]).encode())
+
+    s3 = _FakeS3(
+        {
+            f"reports/clont-cur/{JAN}/clont-cur-Manifest.json": _manifest("jan.csv.gz"),
+            f"reports/clont-cur/{FEB}/clont-cur-Manifest.json": _manifest("feb.csv.gz"),
+            "jan.csv.gz": hourly(
+                orders=[date(2024, 1, d) for d in range(1, 32)],
+                deleted=[date(2024, 1, d) for d in range(1, 21)],
+            ),
+            "feb.csv.gz": hourly(orders=[date(2024, 2, 1)]),
+        }
+    )
+    collector = cur.CURCostCollector(_FakeProvider(s3))
+    collector.collect(Period(start=date(2024, 1, 4), end=date(2024, 2, 1)))
+    reads = list(s3.reads)
+
+    # february has one day so far, too short to call its traffic steady
+    [rec] = collector.recommendations(Period(start=date(2024, 2, 1), end=date(2024, 2, 2)))
+
+    assert (rec.kind, rec.resource.resource_id) == ("capacity-mode", "orders")
+    assert "per 192h" in rec.summary  # a week of january and the day
+    assert s3.reads == reads  # the digest had both months already

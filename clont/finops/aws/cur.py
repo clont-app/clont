@@ -121,6 +121,8 @@ _ABSENT = {"NoSuchKey", "NoSuchBucket", "404"}
 # keeps a huge payer report from turning that into a memory problem: the advice
 # is dropped rather than computed from half the rows.
 _MAX_DDB_KEYS = 200_000
+# a report starts over on the 1st, so the check keeps the last week of the month before
+_DDB_LOOKBACK = timedelta(days=7)
 # bucket start, usage account (empty when the report isn't split), table arn, kind
 _DdbGroup = tuple[datetime, str, str, str]
 
@@ -154,6 +156,7 @@ class _Spend:
     seen_tags: set[str] = field(default_factory=set)  # keys the report actually carries
     combos: set[tuple[tuple[str, str], ...]] = field(default_factory=set)
     ddb: dict[_DdbGroup, tuple[Decimal, Decimal]] = field(default_factory=dict)
+    ddb_since: date = date.min
     ddb_capped: bool = False     # hit _MAX_DDB_KEYS, so the usage is incomplete
     ddb_no_ids: bool = False      # dynamodb rows with no resource id column
 
@@ -161,6 +164,8 @@ class _Spend:
         self, start: datetime, account: str, table: str, kind: str, usage: Decimal, cost: Decimal
     ) -> None:
         key = (start, account, table, kind)
+        if start.date() < self.ddb_since:
+            return
         if key not in self.ddb and len(self.ddb) >= _MAX_DDB_KEYS:
             self.ddb_capped = True
             return
@@ -276,7 +281,8 @@ class CURCostCollector:
         config = getattr(self._provider, "cur", None)
         if config is None:
             return []
-        spend = _spend(self._provider, config, period, self._tags, self._agent_tags)
+        window = Period(start=min(period.start, period.end - _DDB_LOOKBACK), end=period.end)
+        spend = _spend(self._provider, config, window, self._tags, self._agent_tags)
         if spend.ddb_capped:
             log.warning(
                 "CUR carries more than %d dynamodb usage rows — skipping the "
@@ -352,7 +358,7 @@ def _spend(
 
     s3 = provider.client("s3", config.region)
     only = None if config.include_linked else getattr(provider, "account_id", None)
-    spend = _Spend()
+    spend = _Spend(ddb_since=period.end.replace(day=1) - _DDB_LOOKBACK)
     for folder in folders:
         manifest = _manifest(s3, config, folder)
         if manifest is None:

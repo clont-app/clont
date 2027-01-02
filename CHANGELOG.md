@@ -7,6 +7,11 @@
 - microsoft teams as a channel, shared or as a destination for routes: `channels.teams` with the
   url of a workflow (thanks @ggtom1)
 
+### fixes
+
+- aws, the dynamodb capacity mode check saw only the new month. on the 2nd to 4th that was too
+  little, so its alert was called resolved and came back days later. it reads a week back now
+
 ## 0.7.4
 
 ### changes
