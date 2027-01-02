@@ -10,6 +10,7 @@ from clont.channels.log import LogChannel
 from clont.channels.routing import Route, Router
 from clont.channels.slack import SlackChannel
 from clont.channels.state import SentStore
+from clont.channels.teams import TeamsChannel
 from clont.channels.telegram import TelegramChannel
 from clont.core.config import ChannelsConfig
 
@@ -20,7 +21,7 @@ def _repeat(hours: float | None) -> timedelta | None:
 
 
 def _notify(kind: str, cfg, store: SentStore | None, name: str | None = None) -> Channel:
-    """one slack/discord/telegram channel from its config section"""
+    """one slack/discord/telegram/teams channel from its config section"""
     common = {
         "min_severity": cfg.min_severity,
         "repeat_after": _repeat(cfg.repeat_hours),
@@ -31,6 +32,8 @@ def _notify(kind: str, cfg, store: SentStore | None, name: str | None = None) ->
         return SlackChannel(cfg.webhook_url, **common)
     if kind == "discord":
         return DiscordChannel(cfg.webhook_url, **common)
+    if kind == "teams":
+        return TeamsChannel(cfg.webhook_url, **common)
     return TelegramChannel(cfg.bot_token, cfg.chat_id, **common)
 
 
@@ -48,7 +51,7 @@ def build(config: ChannelsConfig) -> Router:
     )
     shared = [
         _notify(kind, section, store)
-        for kind in ("slack", "discord", "telegram")
+        for kind in ("slack", "discord", "telegram", "teams")
         if (section := getattr(config, kind)) is not None
     ]
     # own name per destination, e.g. slack:payments, so its sent state stays its own
@@ -76,6 +79,7 @@ __all__ = [
     "Router",
     "SentStore",
     "SlackChannel",
+    "TeamsChannel",
     "TelegramChannel",
     "build",
 ]

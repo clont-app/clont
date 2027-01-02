@@ -347,9 +347,9 @@ kubernetes:
 - `repeat_hours` (float, default `3.0`) — re-log a standing problem at most this often.
 - `min_severity` (enum, default `info`) — drop anything below this.
 
-**`channels.slack` / `channels.discord` / `channels.telegram`** — all optional
+**`channels.slack` / `channels.discord` / `channels.telegram` / `channels.teams`** — all optional
 
-- `webhook_url` (str, **required** for slack & discord) — incoming webhook url.
+- `webhook_url` (str, **required** for slack, discord & teams) — incoming webhook url. For Microsoft Teams, use the HTTP POST URL from the Workflows trigger **When a Teams webhook request is received**. Alerts and resolutions arrive as Adaptive Cards.
 - `bot_token` (str, **required** for telegram) — from @BotFather.
 - `chat_id` (str, **required** for telegram) — target chat / channel / group.
 - `min_severity` (enum, default `warn`) — drop anything below this.
@@ -369,14 +369,14 @@ every channel that sent it. a cycle with a failed collector or a failed api upli
 doesn't count, since it can't tell a fix from a gap.
 
 **`channels.destinations`** (map, default empty) — named extra channels, each with
-exactly one of `slack`, `discord` or `telegram` (same fields as above, including
+exactly one of `slack`, `discord`, `telegram` or `teams` (same fields as above, including
 `min_severity` and `repeat_hours`). a destination is only reached through a route,
 and keeps its own sent state under `<type>:<name>`, e.g. `slack:payments`.
 
 **`channels.routing`** — who gets which alert. the log always gets everything. an
 event matching a route goes **only** to that route's destinations, the first
 matching route wins. an event no route matches goes to the shared
-`slack`/`discord`/`telegram` above, so no routes = the old behaviour.
+`slack`/`discord`/`telegram`/`teams` above, so no routes = the old behaviour.
 
 - `owner_tags` (list, default `[team, owner]`) — tag keys read in order, key match
   is case-insensitive, the first non-blank value is the owner.

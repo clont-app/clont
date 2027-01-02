@@ -19,11 +19,13 @@ from clont.channels.discord import DiscordChannel
 from clont.channels.log import LogChannel
 from clont.channels.slack import SlackChannel
 from clont.channels.telegram import TelegramChannel
+from clont.channels.teams import TeamsChannel
 from clont.core.config import (
     ChannelsConfig,
     DiscordConfig,
     LogConfig,
     SlackConfig,
+    TeamsConfig,
     TelegramConfig,
 )
 from clont.core.models import Cloud, CloudResource
@@ -57,7 +59,7 @@ def capture(monkeypatch):
         calls.append((url, payload))
         return 200
 
-    for mod in ("slack", "discord", "telegram"):
+    for mod in ("slack", "discord", "telegram", "teams"):
         monkeypatch.setattr(f"clont.channels.{mod}.post_json", fake_post_json)
     return calls
 
@@ -82,6 +84,55 @@ def test_discord_payload_shape(capture):
     assert set(payload) == {"content"}
     # Discord bold = double asterisk
     assert payload["content"] == ":warning: **CPU high**\ninstance i-123 at 99%"
+
+
+def _teams_text(payload):
+    assert payload["type"] == "message"
+    attachment = payload["attachments"][0]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    card = attachment["content"]
+    assert card["type"] == "AdaptiveCard"
+    return "\n".join(block["text"] for block in card["body"] if block.get("type") == "TextBlock")
+
+
+def test_teams_adaptive_card_payload(capture):
+    TeamsChannel("https://teams.test/hook").send(_event(EventSeverity.CRITICAL))
+    url, payload = capture[0]
+    assert url == "https://teams.test/hook"
+    text = _teams_text(payload)
+    assert "critical" in text.lower()
+    assert "CPU high" in text
+    assert "instance i-123 at 99%" in text
+
+
+def test_teams_severity_repeat_and_resolution(capture):
+    ch = TeamsChannel("https://teams.test/hook", min_severity=EventSeverity.CRITICAL)
+    assert ch.send(_event(EventSeverity.WARN)) is False
+    assert ch.send(_event(EventSeverity.CRITICAL)) is True
+    assert ch.send(_event(EventSeverity.CRITICAL)) is False
+    assert ch.resolve_absent(set(), 1) == 1
+    text = _teams_text(capture[-1][1])
+    assert "RESOLVED" in text
+    assert "CPU high" in text
+    assert "instance i-123 at 99%" in text
+    assert ch.send(_event(EventSeverity.CRITICAL)) is True
+    assert len(capture) == 3
+
+
+def test_build_teams_shared_and_named_destination(capture):
+    cfg = ChannelsConfig(
+        teams=TeamsConfig(webhook_url="https://teams.test/shared"),
+        destinations={"ops": {"teams": {"webhook_url": "https://teams.test/ops"}}},
+        routing={"routes": [{"match": {"cloud": "aws"}, "to": ["ops"]}]},
+    )
+    router = build(cfg)
+    channels = {channel.name: channel for channel in router}
+    assert isinstance(channels["teams"], TeamsChannel)
+    assert isinstance(channels["teams:ops"], TeamsChannel)
+    assert "teams:ops" in [channel.name for channel in router.channels_for(_event())]
+    assert channels["teams"].send(_event()) is True
+    assert channels["teams:ops"].send(_event()) is True
+    assert [url for url, _ in capture] == ["https://teams.test/shared", "https://teams.test/ops"]
 
 
 def test_telegram_payload_shape_and_url(capture):
