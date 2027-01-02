@@ -205,7 +205,7 @@ for any linux box. the image reads `/etc/clont/clont.yaml`:
 docker run -d --name clont --restart unless-stopped \
   -v $PWD/clont.yaml:/etc/clont/clont.yaml:ro \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  ghcr.io/clont-app/clont:0.7.4
+  ghcr.io/clont-app/clont:0.7.5
 docker logs -f clont
 ```
 
